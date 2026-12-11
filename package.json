@@ -1,0 +1,15 @@
+{
+  "name": "vice-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relay module for Vice: a long job runs as a chain of fresh headless agents, one per task, checked and committed after each.",
+  "author": "HeavyWorks Games",
+  "license": "MIT",
+  "main": "backend.js",
+  "scripts": {
+    "test": "node --test --test-timeout=120000 test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

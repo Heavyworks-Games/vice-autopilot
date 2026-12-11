@@ -1,0 +1,29 @@
+{
+  "id": "relay",
+  "name": "Relay",
+  "version": "0.1.0",
+  "description": "Hand a long job to a chain of fresh agents instead of one ever-growing chat: a plan of checkable tasks, one clean headless agent per task, a check and a commit after each, until it is done. Watch it live, answer its questions, or take over in a chat.",
+  "author": "HeavyWorks Games",
+  "icon": "icon.svg",
+  "backend": "backend.js",
+  "backgroundStart": true,
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Relay"
+  },
+  "titlebar": {
+    "title": "Relay"
+  },
+  "permissions": [
+    "terminal",
+    "notifications",
+    "filesystem",
+    "shell"
+  ],
+  "uses": [
+    "agent-tools"
+  ],
+  "engines": {
+    "vice": ">=0.1.0"
+  }
+}
