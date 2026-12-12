@@ -139,6 +139,37 @@ const S = {
   scrolledFor: null, // the chain whose list was scrolled to the running task
 };
 
+// ------------------------------------------------------------------ other tabs
+
+// Every click on the Autopilot icon opens a new tab (like a new chat). Tabs find each other on a
+// BroadcastChannel, only when asked (no polling): a tab opened next to others starts empty, and a
+// "show this chain" from the backend moves only the oldest tab, the one Vice brings to the front.
+const tabs = (() => {
+  const born = Date.now() + Math.random() / 1000;
+  const asks = new Set();
+  let ch = null;
+  try {
+    ch = new BroadcastChannel('autopilot-tabs');
+    ch.onmessage = ({ data }) => {
+      if (data && data.t === 'who') ch.postMessage({ t: 'here', q: data.q, born });
+      else if (data && data.t === 'here') for (const a of asks) if (a.q === data.q) a.born.push(data.born);
+    };
+  } catch {
+    /* no BroadcastChannel (phone shim): behave as the only tab */
+  }
+  /** Birth times of the other open tabs. */
+  const others = async () => {
+    if (!ch) return [];
+    const a = { q: Math.random(), born: [] };
+    asks.add(a);
+    ch.postMessage({ t: 'who', q: a.q });
+    await new Promise((r) => setTimeout(r, 150));
+    asks.delete(a);
+    return a.born;
+  };
+  return { born, others, oldest: async () => !(await others()).some((b) => b < born) };
+})();
+
 // ------------------------------------------------------------------ data
 
 async function init() {
@@ -147,7 +178,9 @@ async function init() {
   S.settings = st.settings;
   S.features = st.features || {};
   for (const a of st.agents) S.agents[a.id] = a;
-  const pick = st.select || (S.chains.find((c) => ['running', 'planning', 'waiting'].includes(c.status)) || S.chains[0] || {}).id;
+  // A new tab next to open ones starts empty, like a new chat; the first one follows the work.
+  const fresh = !st.select && (await tabs.others()).length > 0;
+  const pick = st.select || (fresh ? null : (S.chains.find((c) => ['running', 'planning', 'waiting'].includes(c.status)) || S.chains[0] || {}).id);
   if (pick) await selectChain(pick);
   else render();
   if (st.launch) newAutopilot(st.launch.cwd);
@@ -1148,8 +1181,11 @@ window.vice.on('raw', (batch) => {
   }
 });
 
-window.vice.on('select', ({ chain }) => chain && selectChain(chain));
-window.vice.on('launch', ({ cwd }) => newAutopilot(cwd));
+window.vice.on('select', async ({ chain }) => {
+  if (chain && (await tabs.oldest())) await selectChain(chain);
+});
+// No 'launch' handler: opening Autopilot for a folder always opens a new tab, which picks the
+// folder up from state() (a handler here would open the form in every tab already open).
 window.vice.on('features', (f) => {
   S.features = f || {};
   if (!S.view) renderEmpty();
