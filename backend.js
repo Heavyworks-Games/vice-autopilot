@@ -172,6 +172,7 @@ const TASK_SCHEMA = {
     body: { type: 'string', description: 'A complete brief: the agent that does it sees nothing else (goal, files, steps, what done means).' },
     agent: { type: 'string', enum: ['auto', 'claude', 'codex', 'gemini'] },
     tier: { type: 'string', enum: ['light', 'standard', 'heavy'] },
+    size: { type: 'integer', minimum: 1, maximum: 5, description: 'Estimated difficulty, 1 (trivial) to 5 (hard), shown to the user.' },
     after: { type: 'array', items: { type: 'string' } },
   },
   required: ['title', 'body'],

@@ -1,8 +1,9 @@
 'use strict';
-// Autopilot tab: one chain at a time. Header (goal, folder, branch, progress, controls), an attention
-// strip only when the user is needed, the chain of tasks on the left and the selected leg on the
-// right (Live / Brief / Changes / Check / Notes / Raw).
-// Everything that comes from agents is shown with textContent only.
+// Autopilot tab: one chain at a time. Header (goal, state, a progress strip weighted by each task's
+// estimated difficulty, controls), an attention strip only when the user is needed, the chain of
+// tasks on the left drawn as a graph (work that grew out of a task branches off it, like a git
+// history) and the selected leg on the right (Live / Brief / Changes / Check / Notes / Raw).
+// Everything that comes from agents goes through textContent (md.js builds nodes, never HTML).
 
 const $ = (id) => document.getElementById(id);
 const api = (method, ...args) => window.vice.invoke('api', method, ...args);
@@ -11,7 +12,10 @@ const api = (method, ...args) => window.vice.invoke('api', method, ...args);
 const REMOTE = !!(window.vice && window.vice.remote);
 // Phone-sized: the task list and the selected task are two screens instead of two columns.
 const narrowQuery = window.matchMedia('(max-width: 640px)');
-const showDetail = (on) => document.getElementById('app').classList.toggle('show-det', !!on);
+const showDetail = (on) => {
+  document.getElementById('app').classList.toggle('show-det', !!on);
+  if (!on) requestAnimationFrame(drawWires);
+};
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -28,10 +32,18 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 const put = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+const md = (text, cls) => window.MD.render(text, { cls });
+const mdLine = (text, tag, cls) => window.MD.renderInline(text, tag, cls);
+const plain = (text) => window.MD.plain(text);
 
 const fmtMs = (ms) => {
   const s = Math.max(0, Math.round((ms || 0) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+};
+/** Short form for lists: 41m, 1h 05m, 12s. */
+const fmtShort = (ms) => {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 };
 const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));
 const ago = (t) => {
@@ -42,38 +54,72 @@ const until = (t) => {
   const s = Math.max(0, Math.round((t - Date.now()) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 };
-/** '2 files changed, 3 insertions(+), 1 deletion(-)' -> '2 files · +3 −1' */
-function shortStat(s) {
-  if (!s || !/changed/.test(s)) return s || '';
+/** '2 files changed, 3 insertions(+), 1 deletion(-)' -> { files: 2, add: 3, del: 1 } */
+function parseStat(s) {
+  if (!s || !/changed/.test(s)) return null;
   const n = (re) => Number((s.match(re) || [])[1] || 0);
-  const f = n(/(\d+) files? changed/);
-  return `${f} file${f === 1 ? '' : 's'} · +${n(/(\d+) insertions?/)} −${n(/(\d+) deletions?/)}`;
+  return { files: n(/(\d+) files? changed/), add: n(/(\d+) insertions?/), del: n(/(\d+) deletions?/) };
+}
+function shortStat(s) {
+  const p = parseStat(s);
+  return p ? `${p.files} file${p.files === 1 ? '' : 's'} · +${p.add} −${p.del}` : s || '';
 }
 const isReview = (t) => t.kind === 'plan' && !!t.review;
 const taskName = (t) => (t.kind === 'plan' && !t.review ? 'Plan the work' : t.title);
 const taskNo = (id) => S.view.tasks.filter((x) => x.kind !== 'plan').findIndex((x) => x.id === id) + 1;
-/** Where a task that was not in the first plan came from. */
-function grewFrom(t) {
+const findTask = (id) => S.view.tasks.find((x) => x.id === id);
+/** Where a task that was not in the first plan came from: split | found | review | user | grew. */
+function originOf(t) {
   if (!t.grew) return '';
-  if (t.origin === 'user') return 'added by you';
-  const by = t.addedBy && S.view.tasks.find((x) => x.id === t.addedBy);
-  if (t.origin === 'review' || (by && by.review)) return 'found in a review';
-  if (by) return t.origin === 'split' ? `split off task ${taskNo(by.id)}` : `found by task ${taskNo(by.id)}`;
-  return 'added on the way';
+  if (t.origin === 'user') return 'user';
+  const by = t.addedBy && findTask(t.addedBy);
+  if (t.origin === 'review' || (by && by.review)) return 'review';
+  if (by) return t.origin === 'split' ? 'split' : 'found';
+  return 'grew';
 }
-const newBadge = (t) => (t.grew ? h('span', { class: 'new', title: `Not in the first plan: ${grewFrom(t)}` }, 'new') : null);
+function grewFrom(t) {
+  const o = originOf(t);
+  const by = t.addedBy && findTask(t.addedBy);
+  return { user: 'added by you', review: 'found in a review', split: by ? `split off #${taskNo(by.id)}` : '', found: by ? `found by #${taskNo(by.id)}` : '', grew: 'added on the way' }[o] || '';
+}
+/** A small tag saying where a new task came from; clicking it jumps to the task it came from. */
+function originTag(t, long) {
+  const o = originOf(t);
+  if (!o) return null;
+  const by = t.addedBy && findTask(t.addedBy);
+  const text = long && by && (o === 'split' || o === 'found') ? `${o === 'split' ? 'Split off' : 'Found by'} #${taskNo(by.id)} · ${by.title}` : grewFrom(t);
+  return h(
+    by ? 'button' : 'span',
+    { class: `tag o-${o}`, title: `Not in the first plan: ${grewFrom(t)}${by ? '. Click: show it.' : ''}`, onclick: by ? (e) => (e.stopPropagation(), pickTask(by.id)) : null },
+    h('i', { class: 'fork' }),
+    text,
+  );
+}
 const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p;
+const dirOf = (p) => String(p || '').split(/[\\/]/).slice(0, -1).join('/');
+
+const SIZE_WORD = ['', 'trivial', 'small', 'medium', 'hard', 'very hard'];
+/** The estimated difficulty as five rising bars; nothing when the task has no estimate. */
+function sizePips(n, withLabel) {
+  n = Number(n) || 0;
+  if (!n) return null;
+  const el = h('span', { class: `pips s${n}`, title: `Estimated difficulty: ${n}/5, ${SIZE_WORD[n]}. An estimate by the agent that planned it.` });
+  for (let i = 1; i <= 5; i += 1) el.append(h('i', { class: i <= n ? 'on' : '' }));
+  if (withLabel) el.append(h('b', {}, SIZE_WORD[n]));
+  return el;
+}
 
 const STATE = {
   planning: ['Planning', 'var(--accent)'],
   running: ['Running', 'var(--accent)'],
   waiting: ['Waiting for you', 'var(--warn)'],
-  resting: ['Waiting for a limit', '#4c8df6'],
+  resting: ['Waiting for a limit', 'var(--info)'],
   paused: ['Paused', 'var(--warn)'],
   stopped: ['Stopped', 'var(--muted)'],
   done: ['Done', 'var(--ok)'],
   applied: ['Applied', 'var(--ok)'],
 };
+const LIVE = new Set(['running', 'planning']);
 
 const S = {
   chains: [],
@@ -90,6 +136,7 @@ const S = {
   rows: new Map(), // tool id -> row element of the shown feed
   answering: null,
   features: {},
+  scrolledFor: null, // the chain whose list was scrolled to the running task
 };
 
 // ------------------------------------------------------------------ data
@@ -132,6 +179,15 @@ function followRunning() {
   const changed = !t || t.id !== S.task;
   S.task = t ? t.id : null;
   if (changed) S.leg = null;
+}
+
+function pickTask(id) {
+  S.task = id;
+  S.leg = null;
+  S.pinned = true;
+  renderList();
+  renderDetail(true);
+  if (narrowQuery.matches) showDetail(true);
 }
 
 const curTask = () => (S.view && S.task ? S.view.tasks.find((t) => t.id === S.task) : null);
@@ -182,47 +238,72 @@ function renderEmpty() {
   );
 }
 
+/** How much of the estimated work is done: tasks weighted by their difficulty (2 when unknown). */
+function workDone(v) {
+  const real = v.tasks.filter((t) => t.kind !== 'plan' && t.status !== 'skipped');
+  const w = (t) => Number(t.size) || 2;
+  const all = real.reduce((s, t) => s + w(t), 0);
+  return all ? Math.round((100 * real.filter((t) => t.status === 'done').reduce((s, t) => s + w(t), 0)) / all) : 0;
+}
+
 function renderHeader() {
   const v = S.view;
   const c = v.counts;
   let [label, color] = STATE[v.status] || [v.status, 'var(--muted)'];
   if (v.status === 'planning' && v.tasks.some((t) => t.review && t.status === 'running')) label = 'Reviewing';
-  const bar = h('div', { class: 'bar' });
+  // the strip: one segment per task, as wide as its estimated difficulty
+  const strip = h('div', { class: 'strip' });
   const real = v.tasks.filter((t) => t.kind !== 'plan');
-  for (const t of real) bar.append(h('i', { class: { done: 'd', running: 'r', checking: 'r', blocked: 'b', failed: 'f', skipped: 's' }[t.status] || '' }));
-  if (!real.length) bar.append(h('i', { class: v.status === 'planning' ? 'r' : '' }));
+  for (const t of real) {
+    const cls = { done: 'd', running: 'r', checking: 'r', blocked: 'b', failed: 'f', skipped: 's' }[t.status] || '';
+    strip.append(h('button', { class: `seg ${cls}${t.id === S.task ? ' sel' : ''}`, style: `flex-grow:${Number(t.size) || 2}`, title: `#${taskNo(t.id)} ${t.title}${t.size ? ` · difficulty ${t.size}/5` : ''}`, onclick: () => pickTask(t.id) }));
+  }
+  if (!real.length) strip.append(h('i', { class: `seg ${v.status === 'planning' ? 'r' : ''}`, style: 'flex-grow:1' }));
   const actions = h('div', { class: 'actions' });
   const act = (text, fn, cls = 'btn') => h('button', { class: cls, onclick: () => run(fn) }, text);
-  if (['running', 'planning'].includes(v.status)) {
-    actions.append(v.pauseAfterLeg ? h('button', { class: 'btn', disabled: true }, 'Pausing…') : act('Pause', () => api('pause', v.id)), act('Stop', () => api('stop', v.id), 'btn danger'));
+  if (LIVE.has(v.status)) {
+    actions.append(v.pauseAfterLeg ? h('button', { class: 'btn', disabled: true, title: 'Pauses when the running task ends' }, 'Pausing…') : act('Pause', () => api('pause', v.id)), act('Stop', () => api('stop', v.id), 'btn danger wide-only'));
   } else if (['paused', 'stopped', 'resting', 'waiting'].includes(v.status)) {
     // waiting: the answer in the strip is what moves it on
     if (v.status !== 'waiting') actions.append(act('Continue', () => api('resume', v.id), 'btn primary'));
-    if (v.status !== 'stopped') actions.append(act('Stop', () => api('stop', v.id), 'btn danger'));
+    if (v.status !== 'stopped') actions.append(act('Stop', () => api('stop', v.id), 'btn danger wide-only'));
   } else if (v.status === 'done') {
-    if (!REMOTE) actions.append(act('Git review', () => api('openDiff', v.id)));
+    if (!REMOTE) actions.append(act('Git review', () => api('openDiff', v.id), 'btn wide-only'));
     actions.append(act(`Apply to ${v.baseBranch}`, () => applyChain(), 'btn primary'));
   }
   actions.append(h('button', { class: 'btn icon', title: 'More', onclick: (e) => moreMenu(e.currentTarget) }, '⋯'));
+  const pct = workDone(v);
   put(
     $('hd'),
     h(
       'div',
-      { class: 'goal' },
-      h('button', { class: 'picker', title: 'Chains', onclick: (e) => chainMenu(e.currentTarget) }, h('img', { src: '../icon.svg', alt: '' }), h('h1', {}, v.title), h('span', { class: 'caret' }, '▼')),
+      { class: 'hd-top' },
+      h('button', { class: 'picker', title: `${v.title}\nClick: other chains`, onclick: (e) => chainMenu(e.currentTarget) }, h('img', { src: '../icon.svg', alt: '' }), h('h1', {}, v.title), h('span', { class: 'caret' })),
+      h('span', { class: `state ${v.status}${LIVE.has(v.status) ? ' live' : ''}`, style: `--c:${color}` }, h('i'), label),
+      actions,
+    ),
+    h(
+      'div',
+      { class: 'hd-meta' },
+      REMOTE ? h('span', { class: 'chip', title: v.cwd }, h('i', { class: 'ic-folder' }), base(v.cwd)) : h('button', { class: 'chip', title: `${v.cwd}\nClick: open the folder`, onclick: () => api('openFolder', v.cwd) }, h('i', { class: 'ic-folder' }), base(v.cwd)),
+      h('span', { class: 'chip mono', title: `${v.branch}\n${v.workIn === 'worktree' ? `Works in its own worktree: ${v.workDir}` : 'Works in your folder itself'}` }, h('i', { class: 'fork' }), v.branch.replace(/^autopilot\//, '')),
+      v.keepGoing ? h('span', { class: 'chip mode', title: 'Keeps going until you stop it: when the tasks run out, a review finds the next ones. ⋯ menu to turn off.' }, '↻ keeps going') : null,
+      v.decide ? h('span', { class: 'chip mode', title: 'Agents decide on their own instead of asking you; their decisions are in Notes. ⋯ menu to turn off.' }, '⚑ decides itself') : null,
+      h('span', { class: 'when' }, `started ${ago(v.createdAt)} · ${v.legs.length} leg${v.legs.length === 1 ? '' : 's'} · `, h('span', { 'data-active': '1' }, fmtMs(v.activeMs)), ' of work'),
+    ),
+    h(
+      'div',
+      { class: 'hd-prog' },
+      strip,
       h(
         'div',
-        { class: 'meta' },
-        h('span', { class: `state ${v.status}`, style: `--c:${color}` }, label),
-        REMOTE ? h('span', { class: 'chip', title: v.cwd }, base(v.cwd)) : h('button', { class: 'chip', title: `${v.cwd}\nClick: open the folder`, onclick: () => api('openFolder', v.cwd) }, base(v.cwd)),
-        h('span', { class: 'chip', title: v.workIn === 'worktree' ? `Works in its own worktree: ${v.workDir}` : 'Works in your folder itself' }, `⑂ ${v.branch}`),
-        v.keepGoing ? h('span', { class: 'chip mode', title: 'Keeps going until you stop it: when the tasks run out, a review finds the next ones. ⋯ menu to turn off.' }, '↻ keeps going') : null,
-        v.decide ? h('span', { class: 'chip mode', title: 'Agents decide on their own instead of asking you; their decisions are in Notes. ⋯ menu to turn off.' }, '⚑ decides itself') : null,
-        h('span', {}, `started ${ago(v.createdAt)} · ${v.legs.length} leg${v.legs.length === 1 ? '' : 's'} · `, h('span', { 'data-active': '1' }, fmtMs(v.activeMs)), ' of work'),
+        { class: 'nums' },
+        h('span', {}, h('b', {}, String(c.done)), ` / ${c.total || '…'} tasks`),
+        c.grew ? h('span', { class: 'grew-n', title: `${c.planned} planned at the start, ${c.grew} added while it ran` }, h('i', { class: 'fork' }), `${c.grew} new`) : null,
+        real.some((t) => t.size) ? h('span', { title: 'Done work, weighted by each task’s estimated difficulty' }, h('b', {}, `${pct}%`), ' of the work') : null,
+        h('span', { class: 'lim', title: 'The chain pauses at these limits; Continue allows more' }, `limit ${v.limits.maxLegs} legs · ${v.limits.maxHours}h`),
       ),
     ),
-    h('div', { class: 'prog' }, h('div', { class: 'row' }, h('span', {}, h('b', {}, String(c.done)), ` of ${c.total || '…'} tasks done`, c.grew ? h('span', { class: 'grew-n', title: `${c.planned} planned at the start, ${c.grew} added while it ran` }, ` · +${c.grew} new`) : null), h('span', {}, `limit ${v.limits.maxLegs} legs · ${v.limits.maxHours}h`)), bar),
-    actions,
   );
 }
 
@@ -230,9 +311,9 @@ function renderAttn() {
   const v = S.view;
   const el = $('attn');
   const blocked = v.tasks.find((t) => t.status === 'blocked');
-  const strip = (cls, icon, title, sub, ...buttons) => h('div', { class: `attn ${cls}` }, h('div', { class: 'ic' }, icon), h('div', { class: 'tx' }, h('b', {}, title), sub ? h('div', { class: 'sub' }, sub) : null), ...buttons);
+  const strip = (cls, icon, title, sub, ...buttons) => h('div', { class: `attn ${cls}` }, h('div', { class: 'ic' }, icon), h('div', { class: 'tx' }, h('b', {}, title), sub ? h('div', { class: 'sub' }, sub) : null), h('div', { class: 'btns' }, ...buttons));
   if (blocked) {
-    const tx = h('div', { class: 'tx' }, h('b', {}, `"${blocked.title}" asks: `), blocked.question);
+    const tx = h('div', { class: 'tx' }, h('div', { class: 'who' }, `#${taskNo(blocked.id)} ${blocked.title} asks`), mdLine(blocked.question, 'div', 'q'));
     if (blocked.proposal) tx.append(h('div', { class: 'sub', 'data-deadline': blocked.deadline || '' }, deadlineText(blocked)));
     if (S.answering === blocked.id) {
       const ta = h('textarea', { rows: 2, placeholder: 'Your answer…' });
@@ -240,8 +321,8 @@ function renderAttn() {
       ta.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send();
       });
-      tx.append(h('div', { class: 'answer' }, ta, h('button', { class: 'btn primary', onclick: send }, 'Send'), h('button', { class: 'btn quiet', onclick: () => ((S.answering = null), renderAttn()) }, 'Cancel')));
-      put(el, h('div', { class: 'attn' }, h('div', { class: 'ic' }, '?'), tx));
+      tx.append(h('div', { class: 'answer' }, ta, h('div', { class: 'btns' }, h('button', { class: 'btn quiet', onclick: () => ((S.answering = null), renderAttn()) }, 'Cancel'), h('button', { class: 'btn primary', onclick: send }, 'Send'))));
+      put(el, h('div', { class: 'attn ask' }, h('div', { class: 'ic' }, '?'), tx));
       setTimeout(() => ta.focus(), 0);
       return;
     }
@@ -249,11 +330,15 @@ function renderAttn() {
       el,
       h(
         'div',
-        { class: 'attn' },
+        { class: 'attn ask' },
         h('div', { class: 'ic' }, '?'),
         tx,
-        blocked.proposal ? h('button', { class: 'btn quiet', title: `Go on with: ${blocked.proposal}`, onclick: () => run(() => api('accept', v.id, blocked.id)) }, 'Let it decide') : null,
-        h('button', { class: 'btn primary', onclick: () => ((S.answering = blocked.id), renderAttn()) }, 'Answer'),
+        h(
+          'div',
+          { class: 'btns' },
+          blocked.proposal ? h('button', { class: 'btn quiet', title: `Go on with: ${blocked.proposal}`, onclick: () => run(() => api('accept', v.id, blocked.id)) }, 'Let it decide') : null,
+          h('button', { class: 'btn primary', onclick: () => ((S.answering = blocked.id), renderAttn()) }, 'Answer'),
+        ),
       ),
     );
     return;
@@ -285,35 +370,103 @@ function taskTime(t) {
   const legs = S.view.legs.filter((l) => l.task === t.id);
   if (!legs.length) return '';
   const run = legs.find((l) => l.outcome === 'running');
-  if (run) return h('span', { 'data-since': run.startedAt }, fmtMs(Date.now() - run.startedAt));
-  return fmtMs(legs.reduce((s, l) => s + (l.ms || 0), 0));
+  if (run) return h('span', { 'data-since': run.startedAt, 'data-short': '1' }, fmtShort(Date.now() - run.startedAt));
+  return fmtShort(legs.reduce((s, l) => s + (l.ms || 0), 0));
 }
 
-function taskRow(t, i) {
+// ------------------------------------------------------------------ the task graph
+
+const LANE0 = 19; // x of the main line
+const LANE_W = 15; // between lanes
+const MAX_LANE = 4;
+const laneX = (k) => LANE0 + k * LANE_W;
+
+/**
+ * Lanes, like a git history: the planned tasks are the main line; tasks that grew out of another
+ * one (split off it, found by it, found in a review) are a family on a side lane that branches
+ * off their parent and joins the main line again at the first task that waits on them.
+ * Returns { lane: Map(id -> lane), fams: [{ parent, kids, merge, lane, o }], lanes }.
+ */
+function layout(tasks) {
+  const row = new Map(tasks.map((t, i) => [t.id, i]));
+  const lane = new Map();
+  const fams = [];
+  const byKey = new Map();
+  for (const t of tasks) {
+    const o = originOf(t);
+    if (!o || !t.addedBy || !row.has(t.addedBy) || row.get(t.addedBy) > row.get(t.id)) continue;
+    const key = `${t.addedBy}/${o}`;
+    let f = byKey.get(key);
+    if (!f) byKey.set(key, (f = { parent: t.addedBy, kids: [], merge: null, lane: 1, o }));
+    f.kids.push(t.id);
+  }
+  // families in the order they start; each takes the lowest lane free over its rows
+  const order = [...byKey.values()].sort((a, b) => row.get(a.parent) - row.get(b.parent));
+  const busy = []; // per lane: [from, to] intervals
+  for (const f of order) {
+    const kidSet = new Set(f.kids);
+    const last = Math.max(...f.kids.map((id) => row.get(id)));
+    const m = tasks.findIndex((t, i) => i > last && !lane.has(t.id) && !t.grew && (t.after || []).some((d) => kidSet.has(d)));
+    f.merge = m >= 0 ? tasks[m].id : null;
+    const from = row.get(f.parent);
+    const to = m >= 0 ? m : last;
+    const pl = lane.get(f.parent) || 0;
+    let k = pl + 1;
+    while (k < MAX_LANE && (busy[k] || []).some(([a, b]) => from <= b && to >= a)) k += 1;
+    k = Math.min(k, MAX_LANE);
+    (busy[k] = busy[k] || []).push([from, to]);
+    f.lane = k;
+    for (const id of f.kids) lane.set(id, k);
+  }
+  fams.push(...order);
+  return { lane, fams, lanes: Math.max(0, ...fams.map((f) => f.lane)) };
+}
+
+let graph = null; // the last layout, for drawWires
+
+function taskRow(t, lane) {
   const v = S.view;
   const cls = { done: 'done', skipped: 'skipped', running: 'run', checking: 'run', blocked: 'blk', failed: 'fail' }[t.status] || 'pend';
+  const plan = t.kind === 'plan';
+  const no = plan ? '' : taskNo(t.id);
   const agentId = t.agent === 'auto' ? 'claude' : t.agent;
-  const a = S.agents[agentId] || { name: agentId, color: 'var(--muted)' };
   const lastLeg = t.legs && t.legs.length ? v.legs.find((l) => l.n === t.legs[t.legs.length - 1]) : null;
-  const sub = [];
-  sub.push(h('span', { class: 'ag', style: `--c:${a.color}` }, a.name));
-  if (t.status === 'running') sub.push(`· ${lastLeg && lastLeg.last ? lastLeg.last.slice(0, 60) : 'working'}`);
-  else if (t.status === 'checking') sub.push('· running the check');
-  else if (t.status === 'blocked') sub.push('· needs your answer');
-  else if (t.status === 'failed') sub.push(`· failed ${t.attempts}×`);
-  else if (t.status === 'done' && isReview(t)) sub.push(t.found ? `· +${t.found} new task${t.found === 1 ? '' : 's'}` : '· nothing left to add');
-  else if (t.status === 'done' && t.kind === 'plan') sub.push(`· ${t.found != null ? t.found : v.tasks.length - 1} tasks${v.check ? ` · check: ${v.check.length > 28 ? `${v.check.slice(0, 28)}…` : v.check}` : ''}`);
-  else if (t.status === 'done') sub.push(`· ${shortStat(t.diffstat) || 'done'}${t.check ? ` · check ${t.check.ok ? '✓' : '✗'}` : ''}`);
-  else if (t.status === 'pending' && (t.legs || []).length) sub.push(`· attempt ${(t.legs || []).length + 1}`);
-  else if (t.status === 'pending' && t.after && t.after.length && t.after.some((d) => (v.tasks.find((x) => x.id === d) || {}).status !== 'done')) sub.push('· waits on earlier tasks');
-  if (t.grew) sub.push(`· ${grewFrom(t)}`);
-  const dot = { done: '✓', blocked: '?', failed: '✗', skipped: '–' }[t.status] || (cls === 'run' ? '' : t.kind === 'plan' ? '↻' : String(i));
+  const meta = [];
+  const nodeText = { done: '✓', blk: '?', fail: '✗', skipped: '–', run: '' }[cls] ?? String(no);
+  if (!plan) meta.push(sizePips(t.size));
+  if (agentId !== 'claude') {
+    const a = S.agents[agentId] || { name: agentId, color: 'var(--muted)' };
+    meta.push(h('span', { class: 'ag', style: `--c:${a.color}` }, a.name));
+  }
+  if (t.status === 'checking') meta.push(h('span', { class: 'm hot' }, 'running the check'));
+  else if (t.status === 'blocked') meta.push(h('span', { class: 'm warn' }, 'needs your answer'));
+  else if (t.status === 'failed') meta.push(h('span', { class: 'm bad' }, `failed ${t.attempts}×`));
+  else if (t.status === 'done' && isReview(t)) meta.push(h('span', { class: 'm' }, t.found ? `+${t.found} new task${t.found === 1 ? '' : 's'}` : 'nothing left to add'));
+  else if (t.status === 'done' && plan) meta.push(h('span', { class: 'm' }, `${t.found != null ? t.found : v.tasks.length - 1} tasks planned`));
+  else if (t.status === 'done') {
+    const p = parseStat(t.diffstat);
+    if (p) meta.push(h('span', { class: 'm stat' }, h('span', { class: 'add' }, `+${p.add}`), h('span', { class: 'del' }, `−${p.del}`), h('span', { class: 'files' }, `${p.files} file${p.files === 1 ? '' : 's'}`)));
+    else meta.push(h('span', { class: 'm' }, 'no file changes'));
+    if (t.check) meta.push(h('span', { class: `m ${t.check.ok ? 'ok' : 'bad'}`, title: `The check ${t.check.ok ? 'passed' : 'failed'}` }, t.check.ok ? 'check ✓' : 'check ✗'));
+  } else if (t.status === 'pending' && (t.legs || []).length) meta.push(h('span', { class: 'm warn' }, `attempt ${(t.legs || []).length + 1}`));
+  else if (t.status === 'pending') {
+    const wait = (t.after || []).map(findTask).find((d) => d && !['done', 'skipped'].includes(d.status));
+    if (wait) meta.push(h('span', { class: 'm' }, wait.kind === 'plan' ? 'after the plan' : `after #${taskNo(wait.id)}`));
+  }
+  meta.push(originTag(t));
+  const live = t.status === 'running' && lastLeg && lastLeg.last ? h('div', { class: 'live' }, lastLeg.last.slice(0, 120)) : null;
+  const time = taskTime(t);
   return h(
     'div',
-    { class: `leg ${cls}${t.id === S.task ? ' sel' : ''}`, onclick: () => ((S.task = t.id), (S.leg = null), (S.pinned = true), renderList(), renderDetail(true), narrowQuery.matches && showDetail(true)) },
-    h('div', { class: 'dot' }, dot),
-    h('div', { class: 'lt' }, h('div', { class: 't', title: t.kind === 'plan' && t.summary ? t.summary : '' }, taskName(t), newBadge(t)), h('div', { class: 's' }, sub)),
-    h('div', { class: 'rt' }, taskTime(t)),
+    { class: `row ${cls}${plan ? ' plan' : ''}${t.id === S.task ? ' sel' : ''}${lane ? ' side' : ''}`, 'data-id': t.id, style: `--x:${laneX(lane)}px`, onclick: () => pickTask(t.id) },
+    h('div', { class: `node${originOf(t) ? ` o-${originOf(t)}` : ''}` }, nodeText),
+    h(
+      'div',
+      { class: 'body' },
+      h('div', { class: 'l1' }, h('span', { class: 't', title: plan && t.summary ? plain(t.summary) : taskName(t) }, no ? h('span', { class: 'no' }, `#${no}`) : null, taskName(t)), time ? h('span', { class: 'time' }, time) : null),
+      meta.some(Boolean) ? h('div', { class: 'l2' }, meta) : null,
+      live,
+    ),
   );
 }
 
@@ -321,23 +474,75 @@ function renderList() {
   const v = S.view;
   const el = $('chain');
   const scroll = el.scrollTop;
-  const groups = { Done: [], Now: [], Next: [] };
-  let i = 0;
-  for (const t of v.tasks) {
-    if (t.kind !== 'plan') i += 1;
-    const g = ['done', 'skipped'].includes(t.status) ? 'Done' : ['running', 'checking', 'blocked', 'failed'].includes(t.status) ? 'Now' : 'Next';
-    groups[g].push(taskRow(t, i));
-  }
-  const kids = [];
-  for (const [name, rows] of Object.entries(groups)) {
-    if (!rows.length) continue;
-    kids.push(h('div', { class: 'sec' }, h('span', {}, name), name === 'Done' && rows.length > 1 ? h('span', {}, String(rows.length)) : null));
-    kids.push(h('div', {}, rows));
-  }
-  if (!['applied'].includes(v.status)) kids.push(h('button', { class: 'btn quiet sm add-task', onclick: addTask }, '+ Add a task'));
-  put(el, kids);
+  graph = layout(v.tasks);
+  const gutter = laneX(graph.lanes) + 16;
+  const rows = v.tasks.map((t) => taskRow(t, graph.lane.get(t.id) || 0));
+  const g = h('div', { class: 'graph', style: `--gutter:${gutter}px` }, svgEl('svg', { class: 'wires', id: 'wires' }), rows);
+  put(el, g, ['applied'].includes(v.status) ? null : h('button', { class: 'add-task', onclick: addTask }, '+ Add a task'));
   el.scrollTop = scroll;
+  drawWires();
+  if (S.scrolledFor !== v.id) {
+    S.scrolledFor = v.id;
+    const cur = el.querySelector('.row.run') || el.querySelector('.row.blk') || el.querySelector('.row.pend');
+    if (cur) {
+      const top = cur.offsetTop - el.clientHeight / 3;
+      if (top > 0) el.scrollTop = top;
+    }
+  }
 }
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+};
+
+/** Draw the lines between the task nodes (after layout: rows have their heights). */
+function drawWires() {
+  const svg = $('wires');
+  if (!svg || !graph || !S.view || !svg.parentElement.offsetHeight) return;
+  const g = svg.parentElement;
+  const pos = new Map();
+  for (const row of g.querySelectorAll('.row')) {
+    const node = row.querySelector('.node');
+    pos.set(row.dataset.id, { y: row.offsetTop + node.offsetTop + node.offsetHeight / 2, x: laneX(graph.lane.get(row.dataset.id) || 0) });
+  }
+  const tasks = S.view.tasks;
+  const st = new Map(tasks.map((t) => [t.id, t.status]));
+  const started = (id) => !['pending', 'blocked'].includes(st.get(id)) || false;
+  const paths = [];
+  const line = (d, cls) => paths.push(svgEl('path', { d, class: cls }));
+  // the main line, node to node
+  const main = tasks.filter((t) => !graph.lane.get(t.id));
+  for (let i = 1; i < main.length; i += 1) {
+    const a = pos.get(main[i - 1].id);
+    const b = pos.get(main[i].id);
+    if (a && b) line(`M${a.x} ${a.y}V${b.y}`, `w${started(main[i].id) ? '' : ' todo'}`);
+  }
+  // side lanes: branch off the parent, through the family, back into the main line
+  for (const f of graph.fams) {
+    const p = pos.get(f.parent);
+    const kids = f.kids.map((id) => pos.get(id)).filter(Boolean);
+    if (!p || !kids.length) continue;
+    const x = laneX(f.lane);
+    const first = kids[0];
+    const cls = (id) => `w o-${f.o}${started(id) ? '' : ' todo'}`;
+    const bend = Math.min(16, (first.y - p.y) / 2);
+    line(`M${p.x} ${p.y}C${p.x} ${p.y + bend} ${x} ${p.y + bend * 0.4} ${x} ${p.y + bend * 1.6}V${first.y}`, cls(f.kids[0]));
+    for (let i = 1; i < kids.length; i += 1) line(`M${x} ${kids[i - 1].y}V${kids[i].y}`, cls(f.kids[i]));
+    const m = f.merge && pos.get(f.merge);
+    if (m) {
+      const last = kids[kids.length - 1];
+      const b2 = Math.min(16, (m.y - last.y) / 2);
+      line(`M${x} ${last.y}V${m.y - b2 * 1.6}C${x} ${m.y - b2 * 0.4} ${m.x} ${m.y - b2} ${m.x} ${m.y}`, cls(f.merge));
+    }
+  }
+  svg.setAttribute('width', String(laneX(graph.lanes) + 10));
+  svg.setAttribute('height', String(g.scrollHeight));
+  svg.replaceChildren(...paths);
+}
+new ResizeObserver(() => requestAnimationFrame(drawWires)).observe(document.getElementById('chain'));
 
 // ------------------------------------------------------------------ detail
 
@@ -368,46 +573,58 @@ function renderDetail(full) {
   }
 }
 
+const TASK_STATE = { done: ['Done', 'ok'], running: ['Running', 'run'], checking: ['Checking', 'run'], blocked: ['Needs you', 'warn'], failed: ['Failed', 'bad'], skipped: ['Skipped', 'muted'], pending: ['Waiting', 'muted'] };
+
 function detailHead(t, leg) {
   const v = S.view;
-  const idx = v.tasks.filter((x) => x.kind !== 'plan').indexOf(t) + 1;
-  const k = h('div', { class: 'k' }, isReview(t) ? 'Review' : t.kind === 'plan' ? 'Planner' : `Task ${idx}`);
-  if (t.grew) k.append(' ', newBadge(t), ` ${grewFrom(t)}`);
+  const [stLabel, stCls] = TASK_STATE[t.status] || [t.status, 'muted'];
+  const crumb = h('div', { class: 'crumb' }, h('span', { class: 'k' }, isReview(t) ? 'Review' : t.kind === 'plan' ? 'Planner' : `Task #${taskNo(t.id)}`), h('span', { class: `st ${stCls}` }, stLabel), originTag(t, true));
   const legs = t.legs || [];
   if (legs.length > 1) {
-    k.append(' · attempts:');
-    for (const n of legs) {
+    const tries = h('span', { class: 'tries', title: 'Each attempt is a fresh agent' });
+    legs.forEach((n, i) => {
       const l = v.legs.find((x) => x.n === n);
-      k.append(h('button', { class: leg && leg.n === n ? 'on' : '', title: l ? `${l.outcome}: ${l.summary || ''}` : '', onclick: () => ((S.leg = n), (S.pinned = true), renderDetail(true)) }, `leg ${n}${l && l.outcome !== 'running' && l.outcome !== 'done' && l.outcome !== 'split' && l.outcome !== 'plan' ? ` · ${l.outcome}` : ''}`));
-    }
-  } else if (leg) k.append(` · leg ${leg.n}`);
-  const facts = h('div', { class: 'facts' });
+      const bad = l && !['running', 'done', 'split', 'plan'].includes(l.outcome);
+      tries.append(h('button', { class: `${leg && leg.n === n ? 'on' : ''}${bad ? ' bad' : ''}`, title: l ? `Leg ${n}: ${l.outcome}${l.summary ? `\n${plain(l.summary).slice(0, 300)}` : ''}` : '', onclick: () => ((S.leg = n), (S.pinned = true), renderDetail(true)) }, `try ${i + 1}${bad ? ` · ${l.outcome}` : ''}`));
+    });
+    crumb.append(tries);
+  }
+  const stat = (label, value, cls, title) => h('div', { class: `stat${cls ? ` ${cls}` : ''}`, title: title || '' }, h('span', { class: 'sl' }, label), h('span', { class: 'sv' }, value));
+  const stats = h('div', { class: 'stats' });
+  if (t.kind !== 'plan') stats.append(stat('Difficulty', t.size ? sizePips(t.size, true) : h('span', { class: 'none' }, 'no estimate'), '', 'Estimated by the agent that planned it'));
   if (leg) {
+    if (isRunningLeg(leg)) stats.append(stat('Running', h('span', { 'data-since': leg.startedAt }, fmtMs(Date.now() - leg.startedAt))));
+    else stats.append(stat('Took', fmtMs(legs.reduce((s, n) => s + ((v.legs.find((x) => x.n === n) || {}).ms || 0), 0)), '', legs.length > 1 ? `${legs.length} attempts together` : ''));
+    if (leg.ctxPct) stats.append(stat('Context', h('span', { class: `ctx${leg.ctxPct >= 50 ? ' hot' : ''}` }, h('i', {}, h('u', { style: `width:${Math.min(100, leg.ctxPct)}%` })), `${leg.ctxPct}%`), '', 'How full the agent’s context got'));
+    if (leg.usage && leg.usage.input + leg.usage.output) stats.append(stat('Tokens', fmtTok(leg.usage.input + leg.usage.output)));
+    if (v.check && t.kind !== 'plan') stats.append(stat('Check', t.check ? (t.check.ok ? h('span', { class: 'okc' }, '✓ passed') : h('span', { class: 'badc' }, '✗ failed')) : t.status === 'checking' ? 'running…' : '—', '', v.check));
     const a = S.agents[leg.agent] || { name: leg.agent };
-    facts.append(h('span', {}, 'Agent ', h('b', {}, `${a.name}${leg.model && leg.model !== 'default model' ? ` · ${leg.model}` : ''}`)));
-    if (isRunningLeg(leg)) facts.append(h('span', {}, 'Running ', h('b', { 'data-since': leg.startedAt }, fmtMs(Date.now() - leg.startedAt))));
-    else facts.append(h('span', {}, 'Took ', h('b', {}, fmtMs(leg.ms))));
-    if (v.check && t.kind !== 'plan') facts.append(h('span', {}, 'Check ', h('b', {}, t.check ? (t.check.ok ? 'passed' : 'failed') : t.status === 'checking' ? 'running…' : v.check.length > 40 ? `${v.check.slice(0, 40)}…` : v.check)));
-    if (leg.ctxPct) facts.append(h('span', { class: `ctx${leg.ctxPct >= 50 ? ' hot' : ''}`, title: 'How full the agent’s context got' }, 'Context ', h('i', {}, h('u', { style: `width:${leg.ctxPct}%` })), h('b', {}, `${leg.ctxPct}%`)));
-    if (leg.usage && leg.usage.input + leg.usage.output) facts.append(h('span', {}, 'Tokens ', h('b', {}, fmtTok(leg.usage.input + leg.usage.output))));
+    stats.append(stat('Agent', `${a.name}${leg.model && leg.model !== 'default model' ? ` · ${leg.model}` : ''}`, 'agent'));
   } else {
     const a = S.agents[t.agent === 'auto' ? 'claude' : t.agent] || { name: t.agent };
-    facts.append(h('span', {}, 'Agent ', h('b', {}, a.name)), h('span', {}, 'Size ', h('b', {}, t.tier)));
+    stats.append(stat('Agent', a.name, 'agent'), stat('Model size', t.tier || 'standard'));
   }
-  return h('div', { class: 'dh' }, h('button', { class: 'back', onclick: () => showDetail(false) }, '‹ All tasks'), k, h('h2', {}, taskName(t)), facts);
+  return h(
+    'div',
+    { class: 'dh' },
+    h('div', { class: 'dh-bar' }, h('button', { class: 'back', onclick: () => showDetail(false) }, h('i', { class: 'chev' }), 'Tasks'), h('span', { class: 'dh-chain' }, v.title)),
+    crumb,
+    h('h2', {}, taskName(t)),
+    stats,
+  );
 }
 
 function detailTabs(t, leg) {
-  const tab = (id, label, badge) => h('button', { class: `tab${S.tab === id ? ' on' : ''}`, onclick: () => ((S.tab = id), renderDetail(true)) }, label, badge ? h('em', {}, badge) : null);
+  const tab = (id, label, badge, cls) => h('button', { class: `tab${S.tab === id ? ' on' : ''}`, onclick: () => ((S.tab = id), renderDetail(true)) }, label, badge ? h('em', { class: cls || '' }, badge) : null);
   const v = S.view;
   const notes = (v.notes || []).length + (v.decisions || []).length;
   return h(
     'div',
     { class: 'tabs' },
-    tab('live', 'Live'),
-    tab('brief', 'Brief'),
-    t.kind !== 'plan' ? tab('changes', 'Changes', t.changed && t.changed.length ? `${t.changed.length} file${t.changed.length === 1 ? '' : 's'}` : '') : null,
-    v.check && t.kind !== 'plan' ? tab('check', 'Check', t.check ? (t.check.ok ? '✓' : '✗') : '') : null,
+    tab('live', isRunningLeg(leg) ? 'Live' : leg ? 'Result' : 'Brief', isRunningLeg(leg) ? '●' : '', 'live'),
+    leg ? tab('brief', 'Brief') : null,
+    t.kind !== 'plan' ? tab('changes', 'Changes', t.changed && t.changed.length ? String(t.changed.length) : '') : null,
+    v.check && t.kind !== 'plan' ? tab('check', 'Check', t.check ? (t.check.ok ? '✓' : '✗') : '', t.check ? (t.check.ok ? 'ok' : 'bad') : '') : null,
     tab('notes', 'Notes', notes ? String(notes) : ''),
     leg ? tab('raw', 'Raw') : null,
   );
@@ -420,7 +637,7 @@ function detailFoot(t, leg) {
   const resumable = leg && leg.sessionId && S.agents[leg.agent] && S.agents[leg.agent].resumable;
   if (running) {
     if (v.canMessage) {
-      const input = h('input', { type: 'text', id: 'msg-input', placeholder: 'Message the agent… (it reads it at its next step)' });
+      const input = h('input', { type: 'text', id: 'msg-input', placeholder: 'Message the agent…', title: 'It reads your message at its next step' });
       const send = () => {
         const text = input.value.trim();
         if (!text) return;
@@ -428,16 +645,16 @@ function detailFoot(t, leg) {
         run(() => api('message', v.id, text));
       };
       input.addEventListener('keydown', (e) => e.key === 'Enter' && send());
-      foot.append(h('div', { class: 'msg' }, input, h('button', { class: 'btn', onclick: send }, 'Send')));
+      foot.append(h('div', { class: 'msg' }, input, h('button', { class: 'btn send', title: 'Send', onclick: send }, '↑')));
     } else foot.append(h('span', { class: 'sp' }, 'When it ends: the check runs, then a commit, then the next task starts in a fresh agent.'));
-    if (resumable) foot.append(h('button', { class: 'btn primary', title: 'Pause the chain and open this agent’s session as a Claude chat', onclick: () => takeover(leg.n) }, 'Take over in a chat'));
+    if (resumable) foot.append(h('button', { class: 'btn', title: 'Pause the chain and open this agent’s session as a Claude chat', onclick: () => takeover(leg.n) }, 'Take over'));
     return foot;
   }
   let text = '';
   if (t.status === 'pending' && !(t.legs || []).length) text = t.after && t.after.length ? 'Waits for the tasks before it.' : 'Waits for its turn.';
   else if (t.status === 'pending') text = 'Runs again soon, with what the last attempt left as a note.';
-  else if (leg && leg.summary) text = leg.summary.split('\n')[0];
-  foot.append(h('span', { class: 'sp', title: leg && leg.summary ? leg.summary : '' }, text));
+  if (text) foot.append(h('span', { class: 'sp' }, text));
+  else foot.append(h('span', { class: 'sp' }));
   if (['failed', 'skipped'].includes(t.status)) foot.append(h('button', { class: 'btn', onclick: () => retryTask(t) }, 'Run again'));
   if (!['done', 'skipped', 'running', 'checking'].includes(t.status)) foot.append(h('button', { class: 'btn quiet', onclick: () => run(() => api('skip', v.id, t.id)) }, 'Skip task'));
   if (leg && v.workDir && !REMOTE) foot.append(h('button', { class: 'btn quiet', onclick: () => run(() => api('openTerminal', v.id)) }, 'Terminal here'));
@@ -445,24 +662,41 @@ function detailFoot(t, leg) {
   return foot;
 }
 
+const OUTCOME = { done: ['Done', 'ok'], split: ['Done in part, the rest split off', 'ok'], plan: ['Planned', 'ok'], block: ['Asked you', 'warn'], stopped: ['Stopped', 'muted'], takeover: ['Taken over in a chat', 'muted'] };
+
+/** What a finished leg did, as a card at the top of its feed. */
+function resultCard(t, leg) {
+  const text = leg.summary || (leg.result && leg.result.summary) || '';
+  const [label, cls] = OUTCOME[leg.outcome] || [leg.outcome === 'running' ? 'Running' : `Ended: ${leg.outcome}`, 'bad'];
+  const p = t.kind !== 'plan' && leg === curLegOf(t) ? parseStat(t.diffstat) : null;
+  return h(
+    'div',
+    { class: `result ${cls}` },
+    h('div', { class: 'rh' }, h('span', { class: 'badge' }, label), p ? h('span', { class: 'stat' }, h('span', { class: 'add' }, `+${p.add}`), h('span', { class: 'del' }, `−${p.del}`), h('span', { class: 'files' }, `${p.files} file${p.files === 1 ? '' : 's'}`)) : null),
+    text ? md(text) : h('div', { class: 'hint' }, 'No summary.'),
+  );
+}
+const curLegOf = (t) => (t.legs && t.legs.length ? S.view.legs.find((l) => l.n === t.legs[t.legs.length - 1]) : null);
+
 async function renderPane(t, leg, pane) {
   S.rows.clear();
   const v = S.view;
   if (S.tab === 'live') {
     if (!leg) {
-      put(pane, h('div', { class: 'hint' }, t.status === 'skipped' ? 'Skipped.' : 'Not started yet. Its brief:'), t.body ? h('pre', { class: 'pre', style: 'margin-top:8px' }, t.body) : null);
+      put(pane, h('div', { class: 'brief-note' }, t.status === 'skipped' ? 'Skipped. Its brief:' : 'Not started yet. This is what its agent will get:'), t.body ? md(t.body, 'doc') : h('div', { class: 'hint' }, '(no brief)'));
       return;
     }
     const key = `${v.id}/${leg.n}`;
     if (!S.logs.has(key)) S.logs.set(key, await api('log', v.id, leg.n));
     if (detailKey !== `${v.id}/${t.id}/${leg.n}/live`) return;
-    put(pane);
+    const running = isRunningLeg(leg);
+    put(pane, running ? null : resultCard(t, leg), running ? null : h('div', { class: 'feed-h' }, 'What it did'), h('div', { class: 'feed', id: 'feed' }));
     appendEntries(pane, S.logs.get(key));
     updateTyping(leg);
-    pane.scrollTop = pane.scrollHeight;
+    pane.scrollTop = running ? pane.scrollHeight : 0;
   } else if (S.tab === 'brief') {
     const text = leg ? await api('brief', v.id, leg.n) : t.body;
-    put(pane, leg ? h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Exactly what this agent got:') : null, h('pre', { class: 'pre' }, text || '(empty)'));
+    put(pane, leg ? h('div', { class: 'brief-note' }, 'Exactly what this agent got:') : null, md(text || '(empty)', 'doc'));
   } else if (S.tab === 'changes') {
     const d = await api('diff', v.id, t.id);
     if (!d || !d.trim()) return put(pane, h('div', { class: 'hint' }, t.status === 'done' ? 'No file changes.' : 'No changes yet.'), REMOTE ? null : h('button', { class: 'btn sm', style: 'margin-top:10px', onclick: () => api('openDiff', v.id) }, 'Open git review'));
@@ -470,72 +704,111 @@ async function renderPane(t, leg, pane) {
     const shown = lines.slice(0, 4000);
     put(
       pane,
-      h('div', { style: 'display:flex;gap:8px;margin-bottom:6px' }, h('span', { class: 'hint', style: 'flex:1' }, shortStat(t.diffstat)), REMOTE ? null : h('button', { class: 'btn sm', onclick: () => api('openDiff', v.id) }, 'Open git review')),
+      h('div', { class: 'pane-h' }, h('span', { class: 'hint' }, shortStat(t.diffstat)), REMOTE ? null : h('button', { class: 'btn sm', onclick: () => api('openDiff', v.id) }, 'Open git review')),
       h('div', { class: 'diff' }, shown.map((l) => h('div', { class: l.startsWith('diff --git') ? 'file' : l.startsWith('@@') ? 'hunk' : l.startsWith('+') && !l.startsWith('+++') ? 'a' : l.startsWith('-') && !l.startsWith('---') ? 'r' : '' }, l || ' '))),
       lines.length > shown.length ? h('div', { class: 'hint' }, `… ${lines.length - shown.length} more lines: open git review`) : null,
     );
   } else if (S.tab === 'check') {
     const c = t.check;
-    put(pane, h('div', { class: 'hint', style: 'margin-bottom:8px' }, `\`${v.check}\` ${c ? `${c.ok ? 'passed' : 'failed'} in ${fmtMs(c.ms)}` : 'has not run for this task yet'}.`), c ? h('pre', { class: 'pre' }, c.output || '(no output)') : null);
+    put(pane, h('div', { class: 'pane-h' }, h('code', { class: 'cmd' }, v.check), h('span', { class: c ? (c.ok ? 'okc' : 'badc') : 'hint' }, c ? `${c.ok ? '✓ passed' : '✗ failed'} in ${fmtMs(c.ms)}` : 'not run yet')), c ? h('pre', { class: 'pre' }, c.output || '(no output)') : null);
   } else if (S.tab === 'notes') {
-    const list = (items, empty) => (items.length ? h('ul', {}, items.map((x) => h('li', {}, x))) : h('div', { class: 'hint' }, empty));
+    const list = (items, empty) => (items.length ? h('ul', { class: 'nlist' }, items.map((x) => h('li', {}, x))) : h('div', { class: 'hint' }, empty));
+    const dec = (d) => [h('div', { class: 'dq' }, mdLine(d.question)), h('div', { class: 'da' }, h('i', { class: 'arrow' }, '→'), mdLine(d.answer), h('span', { class: `by ${d.by}` }, d.by === 'default' ? 'its own proposal, nobody answered' : d.by === 'agent' ? 'decided by the agent' : 'you'))];
     put(
       pane,
       h(
         'div',
         { class: 'notes' },
-        h('h3', {}, 'The goal'),
-        h('pre', { class: 'pre' }, v.goal),
-        h('h3', {}, 'Notes the agents pass on'),
-        list(v.notes || [], 'None yet.'),
-        h('h3', {}, 'Decisions'),
-        list((v.decisions || []).map((d) => `${d.question} → ${d.answer}${d.by === 'default' ? ' (its own proposal; nobody answered in time)' : d.by === 'agent' ? ' (decided by the agent on its own)' : ''}`), 'None yet.'),
-        t.hints && t.hints.length ? [h('h3', {}, 'Notes for this task’s next attempt'), list(t.hints, '')] : null,
-        v.rules ? [h('h3', {}, 'House rules'), h('pre', { class: 'pre' }, v.rules)] : null,
+        h('section', {}, h('h3', {}, 'The goal'), md(v.goal, 'doc')),
+        h('section', {}, h('h3', {}, 'Notes the agents pass on'), list((v.notes || []).map((n) => mdLine(n)), 'None yet.')),
+        h('section', {}, h('h3', {}, 'Decisions'), list((v.decisions || []).map(dec), 'None yet.')),
+        t.hints && t.hints.length ? h('section', {}, h('h3', {}, 'Notes for this task’s next attempt'), list(t.hints.map((x) => mdLine(x)), '')) : null,
+        v.rules ? h('section', {}, h('h3', {}, 'House rules'), md(v.rules, 'doc')) : null,
       ),
     );
   } else if (S.tab === 'raw' && leg) {
     const key = `${v.id}/${leg.n}`;
     if (!S.raw.has(key)) S.raw.set(key, await api('raw', v.id, leg.n));
-    put(pane, h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'What the agent CLI printed (click a line to unfold it).'), h('div', { class: 'raw', id: 'raw' }, S.raw.get(key).map(rawLine)));
+    put(pane, h('div', { class: 'brief-note' }, 'What the agent CLI printed (click a line to unfold it).'), h('div', { class: 'raw', id: 'raw' }, S.raw.get(key).map(rawLine)));
     pane.scrollTop = pane.scrollHeight;
   }
 }
 
 const rawLine = (l) => h('div', { onclick: (e) => e.currentTarget.classList.toggle('open') }, l);
 
-const VERB = { read: 'Read', edit: 'Edited', run: 'Ran', search: 'Searched', tool: 'Used' };
+const VERB = { read: 'Read', edit: 'Edit', run: 'Run', search: 'Search', tool: 'Tool' };
+const SHOW_ACTS = 5; // actions shown in a group before "N more"
+
+/** The target of an action: a file as name + folder, anything else as one line. */
+function actTarget(e) {
+  const t = String(e.t || '');
+  if ((e.k === 'read' || e.k === 'edit') && /[\\/]/.test(t) && !/\s/.test(t.trim())) return h('span', { class: 'o', title: t }, h('b', {}, base(t)), h('span', { class: 'dir' }, dirOf(t)));
+  return h('span', { class: `o${e.k === 'run' ? ' cmd' : ''}`, title: t }, t, e.d && e.d !== 'check' ? h('span', { class: 'dir' }, e.d) : null);
+}
+
+/** A group of consecutive actions (reads, edits, commands): long groups fold their older lines. */
+function actsGroup(feed) {
+  const last = feed.lastElementChild;
+  if (last && last.classList.contains('acts')) return last;
+  const more = h('button', { class: 'more', hidden: true, onclick: () => (g.classList.add('open'), (more.hidden = true)) });
+  const g = h('div', { class: 'acts' }, more);
+  feed.append(g);
+  return g;
+}
+function foldActs(g) {
+  const n = g.querySelectorAll(':scope > .act').length;
+  const more = g.querySelector('.more');
+  if (g.classList.contains('open') || n <= SHOW_ACTS + 1) return (more.hidden = true);
+  more.hidden = false;
+  more.textContent = `${n - SHOW_ACTS} earlier action${n - SHOW_ACTS === 1 ? '' : 's'}`;
+}
 
 function appendEntries(pane, entries) {
+  const feed = pane.querySelector('#feed');
+  if (!feed) return;
   const stick = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40;
-  const typing = pane.querySelector('.typing');
+  const touched = new Set();
   for (const e of entries) {
-    let el = null;
     if (e.k === 'end') {
       const row = S.rows.get(e.ref);
       if (!row) continue;
-      put(row.querySelector('.r'), h('span', { class: e.ok ? 'okc' : 'badc' }, e.ok ? '✓' : '✗'));
+      const act = row.querySelector('.ev');
+      put(act.querySelector('.r'), act.querySelector('.r .ed') || null, h('span', { class: e.ok ? 'okc' : 'badc' }, e.ok ? '✓' : '✗'));
+      if (!e.ok) row.classList.add('failed');
       if (e.out) {
-        row.classList.add('click');
+        act.classList.add('click');
         const out = h('div', { class: 'outp', hidden: e.ok }, e.out);
-        row.after(out);
-        row.addEventListener('click', () => (out.hidden = !out.hidden));
+        row.append(out);
+        act.addEventListener('click', () => (out.hidden = !out.hidden));
       }
       continue;
     }
     if (VERB[e.k]) {
+      // the leg's own check and the final "done" line are shown elsewhere
       const verb = e.k === 'run' && e.d === 'check' ? 'Check' : VERB[e.k];
-      el = h('div', { class: 'ev' }, h('span', { class: 'v' }, verb), h('span', { class: 'o', title: e.t }, e.t, e.d && e.d !== 'check' ? h('small', {}, e.d) : null), h('span', { class: 'r' }, e.add != null ? [h('span', { class: 'add' }, `+${e.add}`), ' ', h('span', { class: 'del' }, `−${e.del || 0}`)] : ''));
-      if (e.id) S.rows.set(e.id, el);
-    } else if (e.k === 'say') el = h('div', { class: 'say' }, e.t);
-    else if (e.k === 'todo') el = h('div', { class: 'todo' }, (e.items || []).map((x) => h('div', { class: x.done ? 'd' : x.now ? 'n' : '' }, x.t)));
-    else if (e.k === 'ask') el = h('div', { class: 'ev ask note' }, h('span', { class: 'v' }, 'Asked'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
-    else if (e.k === 'user') el = h('div', { class: 'ev user' }, h('span', { class: 'v' }, 'You'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
-    else if (e.k === 'error') el = h('div', { class: 'ev err note' }, h('span', { class: 'v' }, 'Error'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
-    else if (e.k === 'grew') el = h('div', { class: 'ev grew note' }, h('span', { class: 'v' }, 'Plan'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
-    else if (e.k === 'info') el = h('div', { class: 'ev note' }, h('span', { class: 'v' }), h('span', { class: 'o hint' }, e.t), h('span', { class: 'r' }));
-    if (el) pane.insertBefore(el, typing || null);
+      const ev = h('div', { class: `ev k-${e.k}` }, h('span', { class: 'v' }, verb), actTarget(e), h('span', { class: 'r' }, e.add != null ? h('span', { class: 'ed' }, h('span', { class: 'add' }, `+${e.add}`), h('span', { class: 'del' }, `−${e.del || 0}`)) : null));
+      const row = h('div', { class: 'act' }, ev);
+      const g = actsGroup(feed);
+      g.append(row);
+      touched.add(g);
+      if (e.id) S.rows.set(e.id, row);
+      continue;
+    }
+    let el = null;
+    if (e.k === 'say') el = h('div', { class: 'say' }, md(e.t));
+    else if (e.k === 'todo') el = h('div', { class: 'todo' }, (e.items || []).map((x) => h('div', { class: x.done ? 'd' : x.now ? 'n' : '' }, h('i'), x.t)));
+    else if (e.k === 'ask') el = h('div', { class: 'card warn' }, h('b', {}, 'Asked you'), mdLine(e.t, 'div'));
+    else if (e.k === 'user') el = h('div', { class: 'you' }, h('div', { class: 'bubble' }, e.t), h('span', { class: 'who' }, 'You'));
+    else if (e.k === 'error') el = h('div', { class: 'card bad' }, h('b', {}, 'Error'), h('div', {}, e.t));
+    else if (e.k === 'grew') el = h('div', { class: 'card grew' }, h('i', { class: 'fork' }), h('div', {}, e.t));
+    else if (e.k === 'info') {
+      // the leg's header line and its closing "done: …" repeat what the page already shows
+      if (/^Leg \d+ · /.test(e.t) || /^(done|split|plan): /.test(e.t)) continue;
+      el = h('div', { class: 'info' }, e.t);
+    }
+    if (el) feed.append(el);
   }
+  for (const g of touched) foldActs(g);
   if (stick) pane.scrollTop = pane.scrollHeight;
 }
 
@@ -678,6 +951,9 @@ function moreMenu(anchor) {
     REMOTE ? null : mi('Terminal here', () => run(() => api('openTerminal', v.id))),
     REMOTE ? null : mi('Git review', () => run(() => api('openDiff', v.id))),
     ['running', 'planning'].includes(v.status) ? mi('Pause now (stop the running leg)', () => run(() => api('pause', v.id, true))) : null,
+    // the header has no room for Stop on a phone
+    narrowQuery.matches && !['stopped', 'done', 'applied'].includes(v.status) ? mi('Stop the chain', () => run(() => api('stop', v.id)), 'danger') : null,
+    narrowQuery.matches && v.status === 'done' && !REMOTE ? mi('Git review', () => run(() => api('openDiff', v.id))) : null,
     v.status !== 'applied' ? h('hr') : null,
     v.status !== 'applied' ? mi(v.keepGoing ? 'End when the tasks are done' : 'Keep going until I stop it', () => run(() => api('keepGoing', v.id, !v.keepGoing))) : null,
     v.status !== 'applied' ? mi(v.decide ? 'Ask me when only I can decide' : 'Let agents decide on their own', () => run(() => api('decide', v.id, !v.decide))) : null,
@@ -882,7 +1158,7 @@ window.vice.on('features', (f) => {
 // running clocks and countdowns: once a second, only while something runs and the tab is visible
 setInterval(() => {
   if (document.hidden || !S.view) return;
-  for (const el of document.querySelectorAll('[data-since]')) el.textContent = fmtMs(Date.now() - Number(el.dataset.since));
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = (el.dataset.short ? fmtShort : fmtMs)(Date.now() - Number(el.dataset.since));
   for (const el of document.querySelectorAll('[data-rest]')) el.textContent = restText(Number(el.dataset.rest));
   for (const el of document.querySelectorAll('[data-deadline]')) {
     const t = S.view.tasks.find((x) => x.status === 'blocked');

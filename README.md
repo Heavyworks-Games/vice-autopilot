@@ -42,9 +42,14 @@ goal ─▶ planner ─▶ task 1 ─▶ check + commit ─▶ task 2 ─▶ …
 
 ## The tab
 
-Done / Now / Next on the left; the selected task on the right with **Live** (what the agent does,
-step by step), **Brief** (exactly what it was told), **Changes**, **Check**, **Notes** and **Raw**
-(the CLI's own stream). Message the running agent, or **Take over in a chat**: the leg's session
+The tasks on the left are drawn as a graph, like a git history: work that grew out of a task (split
+off it, found by it, found in a review) branches off it on a side lane and joins the main line again
+at the task that waits on it. Each task shows its estimated difficulty (five bars, 1 to 5, given by
+the agent that planned it), and the progress strip at the top weighs tasks by it. The selected task
+is on the right with **Live** (what the agent does, step by step) or **Result** once it ended,
+**Brief** (exactly what it was told), **Changes**, **Check**, **Notes** and **Raw** (the CLI's own
+stream). What agents write is shown as formatted Markdown (tables, lists, code), built without HTML.
+Message the running agent, or **Take over in a chat**: the leg's session
 opens as a real Claude chat (`claude --resume`), the chain pauses, and Continue commits what you
 changed and goes on. Per chain: *Keep going until I stop it* (a review keeps finding the next
 improvements) and *Let agents decide on their own*.

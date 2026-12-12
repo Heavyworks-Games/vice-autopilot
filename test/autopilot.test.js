@@ -54,7 +54,7 @@ test('planner, tasks, commits on the autopilot branch, notes handed on', async (
   const { dir, git } = repo();
   const r = autopilot();
   const plan = JSON.stringify([
-    { id: 'a', title: 'Write a', body: 'WRITE a.txt alpha\nNOTE a is alpha', agent: 'auto', tier: 'standard', after: [] },
+    { id: 'a', title: 'Write a', body: 'WRITE a.txt alpha\nNOTE a is alpha', agent: 'auto', tier: 'standard', size: 4, after: [] },
     { id: 'b', title: 'Write b', body: 'WRITE b.txt beta', agent: 'auto', tier: 'light', after: ['a'] },
   ]);
   const chain = await r.start({ goal: `Make two files\nPLAN ${plan}`, cwd: dir, workIn: 'worktree' });
@@ -67,6 +67,8 @@ test('planner, tasks, commits on the autopilot branch, notes handed on', async (
   assert.strictEqual(c.title, 'Fake job');
   assert.ok(c.notes.includes('a is alpha') && c.notes.includes('plan note'));
   assert.strictEqual(c.tasks[2].after[0], c.tasks[1].id);
+  // the difficulty estimate the user sees; none given is 0
+  assert.deepStrictEqual([c.tasks[1].size, c.tasks[2].size], [4, 0]);
   // the user's folder is untouched; the work is on the branch
   assert.strictEqual(git('rev-parse', '--abbrev-ref', 'HEAD').trim(), 'main');
   assert.ok(!fs.existsSync(path.join(dir, 'a.txt')));
