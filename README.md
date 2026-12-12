@@ -60,6 +60,13 @@ improvements) and *Let agents decide on their own*.
 Any chat can call these, so you can follow and steer a chain from any agent, also from Vice on your
 phone. The **/autopilot skill** is installed for Claude Code on first start (Settings can remove it).
 
+## On your phone
+
+With Vice Remote Access (Vice 0.2.5 or newer), Autopilot is listed under **Modules** in the phone app.
+There the task list and the selected task are two screens: follow a chain live, answer its questions,
+message the running agent, pause, stop, add tasks or start a new chain. Things that only open on the PC
+(folders, terminals, git review) are left out. A read-only phone can watch, but not act.
+
 ## Requirements
 
 - Vice with [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools)

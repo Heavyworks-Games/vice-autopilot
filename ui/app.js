@@ -6,6 +6,12 @@
 
 const $ = (id) => document.getElementById(id);
 const api = (method, ...args) => window.vice.invoke('api', method, ...args);
+// Opened from Vice's phone app: things that only open on the PC (folders, terminals, git review,
+// file pickers) are left out.
+const REMOTE = !!(window.vice && window.vice.remote);
+// Phone-sized: the task list and the selected task are two screens instead of two columns.
+const narrowQuery = window.matchMedia('(max-width: 640px)');
+const showDetail = (on) => document.getElementById('app').classList.toggle('show-det', !!on);
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -101,6 +107,7 @@ async function init() {
 }
 
 async function selectChain(id) {
+  showDetail(false);
   S.sel = id;
   S.task = null;
   S.leg = null;
@@ -193,7 +200,8 @@ function renderHeader() {
     if (v.status !== 'waiting') actions.append(act('Continue', () => api('resume', v.id), 'btn primary'));
     if (v.status !== 'stopped') actions.append(act('Stop', () => api('stop', v.id), 'btn danger'));
   } else if (v.status === 'done') {
-    actions.append(act('Git review', () => api('openDiff', v.id)), act(`Apply to ${v.baseBranch}`, () => applyChain(), 'btn primary'));
+    if (!REMOTE) actions.append(act('Git review', () => api('openDiff', v.id)));
+    actions.append(act(`Apply to ${v.baseBranch}`, () => applyChain(), 'btn primary'));
   }
   actions.append(h('button', { class: 'btn icon', title: 'More', onclick: (e) => moreMenu(e.currentTarget) }, '⋯'));
   put(
@@ -206,7 +214,7 @@ function renderHeader() {
         'div',
         { class: 'meta' },
         h('span', { class: `state ${v.status}`, style: `--c:${color}` }, label),
-        h('button', { class: 'chip', title: `${v.cwd}\nClick: open the folder`, onclick: () => api('openFolder', v.cwd) }, base(v.cwd)),
+        REMOTE ? h('span', { class: 'chip', title: v.cwd }, base(v.cwd)) : h('button', { class: 'chip', title: `${v.cwd}\nClick: open the folder`, onclick: () => api('openFolder', v.cwd) }, base(v.cwd)),
         h('span', { class: 'chip', title: v.workIn === 'worktree' ? `Works in its own worktree: ${v.workDir}` : 'Works in your folder itself' }, `⑂ ${v.branch}`),
         v.keepGoing ? h('span', { class: 'chip mode', title: 'Keeps going until you stop it: when the tasks run out, a review finds the next ones. ⋯ menu to turn off.' }, '↻ keeps going') : null,
         v.decide ? h('span', { class: 'chip mode', title: 'Agents decide on their own instead of asking you; their decisions are in Notes. ⋯ menu to turn off.' }, '⚑ decides itself') : null,
@@ -302,7 +310,7 @@ function taskRow(t, i) {
   const dot = { done: '✓', blocked: '?', failed: '✗', skipped: '–' }[t.status] || (cls === 'run' ? '' : t.kind === 'plan' ? '↻' : String(i));
   return h(
     'div',
-    { class: `leg ${cls}${t.id === S.task ? ' sel' : ''}`, onclick: () => ((S.task = t.id), (S.leg = null), (S.pinned = true), renderList(), renderDetail(true)) },
+    { class: `leg ${cls}${t.id === S.task ? ' sel' : ''}`, onclick: () => ((S.task = t.id), (S.leg = null), (S.pinned = true), renderList(), renderDetail(true), narrowQuery.matches && showDetail(true)) },
     h('div', { class: 'dot' }, dot),
     h('div', { class: 'lt' }, h('div', { class: 't', title: t.kind === 'plan' && t.summary ? t.summary : '' }, taskName(t), newBadge(t)), h('div', { class: 's' }, sub)),
     h('div', { class: 'rt' }, taskTime(t)),
@@ -386,7 +394,7 @@ function detailHead(t, leg) {
     const a = S.agents[t.agent === 'auto' ? 'claude' : t.agent] || { name: t.agent };
     facts.append(h('span', {}, 'Agent ', h('b', {}, a.name)), h('span', {}, 'Size ', h('b', {}, t.tier)));
   }
-  return h('div', { class: 'dh' }, k, h('h2', {}, taskName(t)), facts);
+  return h('div', { class: 'dh' }, h('button', { class: 'back', onclick: () => showDetail(false) }, '‹ All tasks'), k, h('h2', {}, taskName(t)), facts);
 }
 
 function detailTabs(t, leg) {
@@ -432,7 +440,7 @@ function detailFoot(t, leg) {
   foot.append(h('span', { class: 'sp', title: leg && leg.summary ? leg.summary : '' }, text));
   if (['failed', 'skipped'].includes(t.status)) foot.append(h('button', { class: 'btn', onclick: () => retryTask(t) }, 'Run again'));
   if (!['done', 'skipped', 'running', 'checking'].includes(t.status)) foot.append(h('button', { class: 'btn quiet', onclick: () => run(() => api('skip', v.id, t.id)) }, 'Skip task'));
-  if (leg && v.workDir) foot.append(h('button', { class: 'btn quiet', onclick: () => run(() => api('openTerminal', v.id)) }, 'Terminal here'));
+  if (leg && v.workDir && !REMOTE) foot.append(h('button', { class: 'btn quiet', onclick: () => run(() => api('openTerminal', v.id)) }, 'Terminal here'));
   if (resumable && !['applied'].includes(v.status)) foot.append(h('button', { class: 'btn', title: 'Pause the chain and open this agent’s session as a Claude chat', onclick: () => takeover(leg.n) }, 'Open in a chat'));
   return foot;
 }
@@ -457,12 +465,12 @@ async function renderPane(t, leg, pane) {
     put(pane, leg ? h('div', { class: 'hint', style: 'margin-bottom:8px' }, 'Exactly what this agent got:') : null, h('pre', { class: 'pre' }, text || '(empty)'));
   } else if (S.tab === 'changes') {
     const d = await api('diff', v.id, t.id);
-    if (!d || !d.trim()) return put(pane, h('div', { class: 'hint' }, t.status === 'done' ? 'No file changes.' : 'No changes yet.'), h('button', { class: 'btn sm', style: 'margin-top:10px', onclick: () => api('openDiff', v.id) }, 'Open git review'));
+    if (!d || !d.trim()) return put(pane, h('div', { class: 'hint' }, t.status === 'done' ? 'No file changes.' : 'No changes yet.'), REMOTE ? null : h('button', { class: 'btn sm', style: 'margin-top:10px', onclick: () => api('openDiff', v.id) }, 'Open git review'));
     const lines = d.split('\n');
     const shown = lines.slice(0, 4000);
     put(
       pane,
-      h('div', { style: 'display:flex;gap:8px;margin-bottom:6px' }, h('span', { class: 'hint', style: 'flex:1' }, shortStat(t.diffstat)), h('button', { class: 'btn sm', onclick: () => api('openDiff', v.id) }, 'Open git review')),
+      h('div', { style: 'display:flex;gap:8px;margin-bottom:6px' }, h('span', { class: 'hint', style: 'flex:1' }, shortStat(t.diffstat)), REMOTE ? null : h('button', { class: 'btn sm', onclick: () => api('openDiff', v.id) }, 'Open git review')),
       h('div', { class: 'diff' }, shown.map((l) => h('div', { class: l.startsWith('diff --git') ? 'file' : l.startsWith('@@') ? 'hunk' : l.startsWith('+') && !l.startsWith('+++') ? 'a' : l.startsWith('-') && !l.startsWith('---') ? 'r' : '' }, l || ' '))),
       lines.length > shown.length ? h('div', { class: 'hint' }, `… ${lines.length - shown.length} more lines: open git review`) : null,
     );
@@ -567,6 +575,8 @@ function alertBox(err) {
 
 async function takeover(n) {
   await run(() => api('takeover', S.view.id, n));
+  // The chat opens in Vice on the PC; on the phone it is in the session list.
+  if (REMOTE) alertBox('The chat is open in Vice on your PC. Go back to the phone app\'s home screen to find it under "On your PC".');
 }
 
 function retryTask(t) {
@@ -663,10 +673,10 @@ function chainMenu(anchor) {
 function moreMenu(anchor) {
   const v = S.view;
   openMenu(anchor, [
-    mi('Open the folder', () => api('openFolder', v.cwd)),
-    v.workIn === 'worktree' ? mi('Open its worktree', () => api('openFolder', v.workDir)) : null,
-    mi('Terminal here', () => run(() => api('openTerminal', v.id))),
-    mi('Git review', () => run(() => api('openDiff', v.id))),
+    REMOTE ? null : mi('Open the folder', () => api('openFolder', v.cwd)),
+    !REMOTE && v.workIn === 'worktree' ? mi('Open its worktree', () => api('openFolder', v.workDir)) : null,
+    REMOTE ? null : mi('Terminal here', () => run(() => api('openTerminal', v.id))),
+    REMOTE ? null : mi('Git review', () => run(() => api('openDiff', v.id))),
     ['running', 'planning'].includes(v.status) ? mi('Pause now (stop the running leg)', () => run(() => api('pause', v.id, true))) : null,
     v.status !== 'applied' ? h('hr') : null,
     v.status !== 'applied' ? mi(v.keepGoing ? 'End when the tasks are done' : 'Keep going until I stop it', () => run(() => api('keepGoing', v.id, !v.keepGoing))) : null,
@@ -722,7 +732,7 @@ function newAutopilot(cwd) {
   };
   openModal(
     h('h2', {}, 'Start autopilot'),
-    h('div', { class: 'field' }, h('label', {}, 'Project folder (a git repository)'), h('div', { class: 'row' }, folder, h('button', { class: 'btn', onclick: async () => { const p = await api('pickFolder'); if (p) { folder.value = p; look(); } } }, 'Browse…')), info),
+    h('div', { class: 'field' }, h('label', {}, 'Project folder (a git repository)'), h('div', { class: 'row' }, folder, REMOTE ? null : h('button', { class: 'btn', onclick: async () => { const p = await api('pickFolder'); if (p) { folder.value = p; look(); } } }, 'Browse…')), info),
     h('div', { class: 'field' }, h('label', {}, 'Goal'), goal),
     h('div', { class: 'field' }, h('label', {}, 'Check after every task'), check),
     h('div', { class: 'field' }, h('label', {}, 'Where it works'), workIn),

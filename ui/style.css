@@ -1022,3 +1022,118 @@ textarea {
   color: var(--text2);
   font-family: inherit;
 }
+
+/* back from a task to the list: phone-sized screens only */
+.dh .back {
+  display: none;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  padding: 6px 0 4px;
+  cursor: pointer;
+}
+
+/* Phone-sized (Vice's phone app, or a very narrow tab): the task list and the selected task are
+   two screens; the header wraps; touch-sized controls. */
+@media (max-width: 640px) {
+  body {
+    font-size: 14px;
+  }
+  .hd {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 10px 12px;
+    min-height: 0;
+  }
+  .goal {
+    flex-basis: 100%;
+  }
+  .goal h1 {
+    font-size: 16px;
+  }
+  .prog {
+    display: block;
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  .prog .row > span:last-child {
+    display: none;
+  }
+  .actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .btn {
+    min-height: 36px;
+  }
+  .btn.sm {
+    min-height: 30px;
+  }
+  .attn {
+    flex-wrap: wrap;
+    margin: 10px 10px 0;
+  }
+  .attn .tx {
+    flex-basis: 100%;
+  }
+  .main {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    margin-top: 6px;
+  }
+  .chain {
+    border: 0;
+    padding: 0 8px 24px;
+  }
+  .det {
+    display: none;
+  }
+  .app.show-det .chain {
+    display: none;
+  }
+  .app.show-det .det {
+    display: grid;
+  }
+  .dh .back {
+    display: inline-block;
+  }
+  .dh,
+  .pane {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .tabs {
+    padding: 8px 10px 0;
+    scrollbar-width: none;
+  }
+  .tab {
+    flex: none;
+  }
+  .df {
+    flex-wrap: wrap;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .df .sp {
+    flex-basis: 100%;
+  }
+  .df .msg {
+    flex-basis: 100%;
+  }
+  .ev {
+    grid-template-columns: 52px 1fr;
+    gap: 8px;
+  }
+  .ev > :nth-child(3) {
+    display: none;
+  }
+  .sheet {
+    width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    padding: 16px 14px;
+  }
+  .menu {
+    max-width: calc(100vw - 16px);
+  }
+}
