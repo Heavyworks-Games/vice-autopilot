@@ -43,6 +43,19 @@ function shortStat(s) {
   const f = n(/(\d+) files? changed/);
   return `${f} file${f === 1 ? '' : 's'} · +${n(/(\d+) insertions?/)} −${n(/(\d+) deletions?/)}`;
 }
+const isReview = (t) => t.kind === 'plan' && !!t.review;
+const taskName = (t) => (t.kind === 'plan' && !t.review ? 'Plan the work' : t.title);
+const taskNo = (id) => S.view.tasks.filter((x) => x.kind !== 'plan').findIndex((x) => x.id === id) + 1;
+/** Where a task that was not in the first plan came from. */
+function grewFrom(t) {
+  if (!t.grew) return '';
+  if (t.origin === 'user') return 'added by you';
+  const by = t.addedBy && S.view.tasks.find((x) => x.id === t.addedBy);
+  if (t.origin === 'review' || (by && by.review)) return 'found in a review';
+  if (by) return t.origin === 'split' ? `split off task ${taskNo(by.id)}` : `found by task ${taskNo(by.id)}`;
+  return 'added on the way';
+}
+const newBadge = (t) => (t.grew ? h('span', { class: 'new', title: `Not in the first plan: ${grewFrom(t)}` }, 'new') : null);
 const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p;
 
 const STATE = {
@@ -165,7 +178,8 @@ function renderEmpty() {
 function renderHeader() {
   const v = S.view;
   const c = v.counts;
-  const [label, color] = STATE[v.status] || [v.status, 'var(--muted)'];
+  let [label, color] = STATE[v.status] || [v.status, 'var(--muted)'];
+  if (v.status === 'planning' && v.tasks.some((t) => t.review && t.status === 'running')) label = 'Reviewing';
   const bar = h('div', { class: 'bar' });
   const real = v.tasks.filter((t) => t.kind !== 'plan');
   for (const t of real) bar.append(h('i', { class: { done: 'd', running: 'r', checking: 'r', blocked: 'b', failed: 'f', skipped: 's' }[t.status] || '' }));
@@ -194,10 +208,12 @@ function renderHeader() {
         h('span', { class: `state ${v.status}`, style: `--c:${color}` }, label),
         h('button', { class: 'chip', title: `${v.cwd}\nClick: open the folder`, onclick: () => api('openFolder', v.cwd) }, base(v.cwd)),
         h('span', { class: 'chip', title: v.workIn === 'worktree' ? `Works in its own worktree: ${v.workDir}` : 'Works in your folder itself' }, `⑂ ${v.branch}`),
+        v.keepGoing ? h('span', { class: 'chip mode', title: 'Keeps going until you stop it: when the tasks run out, a review finds the next ones. ⋯ menu to turn off.' }, '↻ keeps going') : null,
+        v.decide ? h('span', { class: 'chip mode', title: 'Agents decide on their own instead of asking you; their decisions are in Notes. ⋯ menu to turn off.' }, '⚑ decides itself') : null,
         h('span', {}, `started ${ago(v.createdAt)} · ${v.legs.length} leg${v.legs.length === 1 ? '' : 's'} · `, h('span', { 'data-active': '1' }, fmtMs(v.activeMs)), ' of work'),
       ),
     ),
-    h('div', { class: 'prog' }, h('div', { class: 'row' }, h('span', {}, h('b', {}, String(c.done)), ` of ${c.total || '…'} tasks done`), h('span', {}, `limit ${v.limits.maxLegs} legs · ${v.limits.maxHours}h`)), bar),
+    h('div', { class: 'prog' }, h('div', { class: 'row' }, h('span', {}, h('b', {}, String(c.done)), ` of ${c.total || '…'} tasks done`, c.grew ? h('span', { class: 'grew-n', title: `${c.planned} planned at the start, ${c.grew} added while it ran` }, ` · +${c.grew} new`) : null), h('span', {}, `limit ${v.limits.maxLegs} legs · ${v.limits.maxHours}h`)), bar),
     actions,
   );
 }
@@ -245,7 +261,9 @@ function renderAttn() {
     return put(el, strip('info', '⏸', 'Waiting for the usage limit to reset.', h('span', { 'data-rest': v.restUntil }, restText(v.restUntil)), h('button', { class: 'btn', onclick: () => run(() => api('resume', v.id)) }, 'Try now')));
   }
   if (v.status === 'done') {
-    return put(el, strip('ok', '✓', `All ${v.counts.done} tasks done in ${v.legs.length} legs.`, `The work is on ${v.branch}. Review it, then apply it to ${v.baseBranch}.`));
+    const own = (v.decisions || []).filter((d) => d.by !== 'user').length;
+    const extra = [v.counts.grew ? `${v.counts.planned} planned, ${v.counts.grew} found on the way.` : '', own ? `Agents decided ${own} thing${own === 1 ? '' : 's'} on their own (see Notes).` : ''].filter(Boolean).join(' ');
+    return put(el, strip('ok', '✓', `All ${v.counts.done} tasks done in ${v.legs.length} legs.`, `${extra ? `${extra} ` : ''}The work is on ${v.branch}. Review it, then apply it to ${v.baseBranch}.`, h('button', { class: 'btn', title: 'A review looks for the next improvements; it runs until you stop it', onclick: () => run(() => api('keepGoing', v.id, true)) }, 'Keep going')));
   }
   if (v.status === 'applied') return put(el, strip('ok', '✓', `Merged into ${v.baseBranch}.`, ''));
   put(el);
@@ -275,19 +293,18 @@ function taskRow(t, i) {
   else if (t.status === 'checking') sub.push('· running the check');
   else if (t.status === 'blocked') sub.push('· needs your answer');
   else if (t.status === 'failed') sub.push(`· failed ${t.attempts}×`);
-  else if (t.status === 'done' && t.kind === 'plan') sub.push(`· ${v.tasks.length - 1} tasks${v.check ? ` · check: ${v.check.length > 28 ? `${v.check.slice(0, 28)}…` : v.check}` : ''}`);
+  else if (t.status === 'done' && isReview(t)) sub.push(t.found ? `· +${t.found} new task${t.found === 1 ? '' : 's'}` : '· nothing left to add');
+  else if (t.status === 'done' && t.kind === 'plan') sub.push(`· ${t.found != null ? t.found : v.tasks.length - 1} tasks${v.check ? ` · check: ${v.check.length > 28 ? `${v.check.slice(0, 28)}…` : v.check}` : ''}`);
   else if (t.status === 'done') sub.push(`· ${shortStat(t.diffstat) || 'done'}${t.check ? ` · check ${t.check.ok ? '✓' : '✗'}` : ''}`);
   else if (t.status === 'pending' && (t.legs || []).length) sub.push(`· attempt ${(t.legs || []).length + 1}`);
   else if (t.status === 'pending' && t.after && t.after.length && t.after.some((d) => (v.tasks.find((x) => x.id === d) || {}).status !== 'done')) sub.push('· waits on earlier tasks');
-  if (t.origin === 'split') sub.push('· split off');
-  else if (t.origin === 'followup') sub.push('· follow-up');
-  else if (t.origin === 'user' && v.tasks[0].kind === 'plan') sub.push('· added by you');
-  const dot = { done: '✓', blocked: '?', failed: '✗', skipped: '–' }[t.status] || (cls === 'run' ? '' : String(i));
+  if (t.grew) sub.push(`· ${grewFrom(t)}`);
+  const dot = { done: '✓', blocked: '?', failed: '✗', skipped: '–' }[t.status] || (cls === 'run' ? '' : t.kind === 'plan' ? '↻' : String(i));
   return h(
     'div',
     { class: `leg ${cls}${t.id === S.task ? ' sel' : ''}`, onclick: () => ((S.task = t.id), (S.leg = null), (S.pinned = true), renderList(), renderDetail(true)) },
     h('div', { class: 'dot' }, dot),
-    h('div', { class: 'lt' }, h('div', { class: 't', title: t.kind === 'plan' && t.summary ? t.summary : '' }, t.kind === 'plan' ? 'Plan the work' : t.title), h('div', { class: 's' }, sub)),
+    h('div', { class: 'lt' }, h('div', { class: 't', title: t.kind === 'plan' && t.summary ? t.summary : '' }, taskName(t), newBadge(t)), h('div', { class: 's' }, sub)),
     h('div', { class: 'rt' }, taskTime(t)),
   );
 }
@@ -346,7 +363,8 @@ function renderDetail(full) {
 function detailHead(t, leg) {
   const v = S.view;
   const idx = v.tasks.filter((x) => x.kind !== 'plan').indexOf(t) + 1;
-  const k = h('div', { class: 'k' }, t.kind === 'plan' ? 'Planner' : `Task ${idx}`);
+  const k = h('div', { class: 'k' }, isReview(t) ? 'Review' : t.kind === 'plan' ? 'Planner' : `Task ${idx}`);
+  if (t.grew) k.append(' ', newBadge(t), ` ${grewFrom(t)}`);
   const legs = t.legs || [];
   if (legs.length > 1) {
     k.append(' · attempts:');
@@ -368,7 +386,7 @@ function detailHead(t, leg) {
     const a = S.agents[t.agent === 'auto' ? 'claude' : t.agent] || { name: t.agent };
     facts.append(h('span', {}, 'Agent ', h('b', {}, a.name)), h('span', {}, 'Size ', h('b', {}, t.tier)));
   }
-  return h('div', { class: 'dh' }, k, h('h2', {}, t.kind === 'plan' ? 'Plan the work' : t.title), facts);
+  return h('div', { class: 'dh' }, k, h('h2', {}, taskName(t)), facts);
 }
 
 function detailTabs(t, leg) {
@@ -463,7 +481,7 @@ async function renderPane(t, leg, pane) {
         h('h3', {}, 'Notes the agents pass on'),
         list(v.notes || [], 'None yet.'),
         h('h3', {}, 'Decisions'),
-        list((v.decisions || []).map((d) => `${d.question} → ${d.answer}${d.by === 'default' ? ' (its own proposal; nobody answered in time)' : ''}`), 'None yet.'),
+        list((v.decisions || []).map((d) => `${d.question} → ${d.answer}${d.by === 'default' ? ' (its own proposal; nobody answered in time)' : d.by === 'agent' ? ' (decided by the agent on its own)' : ''}`), 'None yet.'),
         t.hints && t.hints.length ? [h('h3', {}, 'Notes for this task’s next attempt'), list(t.hints, '')] : null,
         v.rules ? [h('h3', {}, 'House rules'), h('pre', { class: 'pre' }, v.rules)] : null,
       ),
@@ -506,6 +524,7 @@ function appendEntries(pane, entries) {
     else if (e.k === 'ask') el = h('div', { class: 'ev ask note' }, h('span', { class: 'v' }, 'Asked'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
     else if (e.k === 'user') el = h('div', { class: 'ev user' }, h('span', { class: 'v' }, 'You'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
     else if (e.k === 'error') el = h('div', { class: 'ev err note' }, h('span', { class: 'v' }, 'Error'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
+    else if (e.k === 'grew') el = h('div', { class: 'ev grew note' }, h('span', { class: 'v' }, 'Plan'), h('span', { class: 'o' }, e.t), h('span', { class: 'r' }));
     else if (e.k === 'info') el = h('div', { class: 'ev note' }, h('span', { class: 'v' }), h('span', { class: 'o hint' }, e.t), h('span', { class: 'r' }));
     if (el) pane.insertBefore(el, typing || null);
   }
@@ -649,6 +668,9 @@ function moreMenu(anchor) {
     mi('Terminal here', () => run(() => api('openTerminal', v.id))),
     mi('Git review', () => run(() => api('openDiff', v.id))),
     ['running', 'planning'].includes(v.status) ? mi('Pause now (stop the running leg)', () => run(() => api('pause', v.id, true))) : null,
+    v.status !== 'applied' ? h('hr') : null,
+    v.status !== 'applied' ? mi(v.keepGoing ? 'End when the tasks are done' : 'Keep going until I stop it', () => run(() => api('keepGoing', v.id, !v.keepGoing))) : null,
+    v.status !== 'applied' ? mi(v.decide ? 'Ask me when only I can decide' : 'Let agents decide on their own', () => run(() => api('decide', v.id, !v.decide))) : null,
     h('hr'),
     mi('Remove…', removeChain, 'danger'),
   ]);
@@ -677,6 +699,8 @@ function newRelay(cwd) {
   const goal = h('textarea', { rows: 6, placeholder: 'The whole job, for a stranger: what to build or fix, constraints, what done means.' });
   const check = h('input', { type: 'text', placeholder: 'Optional, e.g. npm run typecheck (the planner may propose one)' });
   const workIn = h('select', {}, h('option', { value: 'auto' }, 'Automatic (worktree; Unity and big repos: the folder)'), h('option', { value: 'worktree' }, 'Its own worktree (your folder stays as it is)'), h('option', { value: 'folder' }, 'The folder itself, on a new branch'));
+  const keepGoing = h('input', { type: 'checkbox' });
+  const decide = h('input', { type: 'checkbox', checked: !!(S.settings && S.settings.decide) });
   const err = h('div', { class: 'err-text' });
   const look = async () => {
     const r = folder.value.trim() ? await api('folderInfo', folder.value.trim()) : null;
@@ -687,7 +711,7 @@ function newRelay(cwd) {
   const start = async () => {
     put(err);
     try {
-      const id = await api('start', { cwd: folder.value.trim(), goal: goal.value.trim(), check: check.value.trim(), workIn: workIn.value });
+      const id = await api('start', { cwd: folder.value.trim(), goal: goal.value.trim(), check: check.value.trim(), workIn: workIn.value, keepGoing: keepGoing.checked, decide: decide.checked });
       closeModal();
       const st = await api('state');
       S.chains = st.chains;
@@ -702,6 +726,8 @@ function newRelay(cwd) {
     h('div', { class: 'field' }, h('label', {}, 'Goal'), goal),
     h('div', { class: 'field' }, h('label', {}, 'Check after every task'), check),
     h('div', { class: 'field' }, h('label', {}, 'Where it works'), workIn),
+    h('label', { class: 'check' }, keepGoing, 'Keep going until I stop it (when the tasks run out, a review finds the next ones)'),
+    h('label', { class: 'check' }, decide, 'Let agents decide on their own (for when I am away; decisions are listed)'),
     err,
     h('div', { class: 'foot' }, h('button', { class: 'btn quiet', onclick: closeModal }, 'Cancel'), h('button', { class: 'btn primary', onclick: start }, 'Start')),
   );
@@ -716,7 +742,9 @@ async function openSettings() {
     i.dataset.key = key;
     return h('label', { class: 'check' }, i, label);
   };
-  const nums = [num('maxLegs', 'legs at most per chain'), num('maxHours', 'hours of work at most', 0.5), num('maxAttempts', 'attempts per task'), num('askMin', 'min before a question takes its proposal (0: always wait)'), num('idleMin', 'min of silence before a leg is stopped'), num('legTimeoutMin', 'min at most per leg'), num('wrapPct', '% context: ask the agent to hand the rest on')];
+  const nums = [num('maxLegs', 'legs at most per chain'), num('maxHours', 'hours of work at most', 0.5), num('maxTasks', 'tasks at most per chain'), num('maxAttempts', 'attempts per task'), num('askMin', 'min before a question takes its proposal (0: always wait)'), num('idleMin', 'min of silence before a leg is stopped'), num('legTimeoutMin', 'min at most per leg'), num('wrapPct', '% context: ask the agent to hand the rest on'), num('loopNudge', 'same failure this many times: tell the agent to step back; twice: stop it (0: off)')];
+  const review = h('input', { type: 'checkbox', checked: s.review !== false });
+  const decideDefault = h('input', { type: 'checkbox', checked: !!s.decide });
   const rows = Object.values(S.agents).map((a) => {
     const cfg = s.agents[a.id];
     const on = h('input', { type: 'checkbox', checked: cfg.enabled });
@@ -740,6 +768,8 @@ async function openSettings() {
     rows,
     detected,
     h('div', { class: 'field' }, h('label', {}, 'Limits and fail-safes'), nums),
+    h('label', { class: 'check' }, review, 'Before a chain ends, review the branch against the goal and add what is missing'),
+    h('label', { class: 'check' }, decideDefault, 'New chains: agents decide on their own instead of asking'),
     h('label', { class: 'check' }, notify, 'Notify me when a chain ends, asks or gets stuck'),
     h('label', { class: 'check' }, phone, 'Also send those to my phone (Vice webhook)'),
     h('label', { class: 'check' }, skillBox, 'Install the /relay skill for Claude Code'),
@@ -752,7 +782,7 @@ async function openSettings() {
         {
           class: 'btn primary',
           onclick: async () => {
-            const patch = { notify: notify.checked, phone: phone.checked, agents: {} };
+            const patch = { notify: notify.checked, phone: phone.checked, review: review.checked, decide: decideDefault.checked, agents: {} };
             for (const i of $('sheet').querySelectorAll('input[data-key]')) patch[i.dataset.key] = Number(i.value);
             for (const i of $('sheet').querySelectorAll('input[data-agent]')) {
               const p = (patch.agents[i.dataset.agent] = patch.agents[i.dataset.agent] || { tiers: { ...s.agents[i.dataset.agent].tiers } });

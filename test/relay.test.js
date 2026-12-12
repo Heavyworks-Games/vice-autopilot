@@ -61,7 +61,9 @@ test('planner, tasks, commits on the relay branch, notes handed on', async () =>
   await until(settled(r, chain.id), 30000, 'chain end');
   const c = r.chains.get(chain.id);
   assert.strictEqual(c.status, 'done', c.pauseReason);
-  assert.deepStrictEqual(c.tasks.map((t) => t.status), ['done', 'done', 'done']);
+  // plan, a, b, then the review before the end (it found nothing)
+  assert.deepStrictEqual(c.tasks.map((t) => t.status), ['done', 'done', 'done', 'done']);
+  assert.ok(c.tasks[3].review && c.tasks[3].found === 0);
   assert.strictEqual(c.title, 'Fake job');
   assert.ok(c.notes.includes('a is alpha') && c.notes.includes('plan note'));
   assert.strictEqual(c.tasks[2].after[0], c.tasks[1].id);
@@ -172,9 +174,11 @@ test('split: the rest comes right after, and tasks that waited on it wait on the
   await until(settled(r, chain.id), 30000);
   const c = r.chains.get(chain.id);
   assert.strictEqual(c.status, 'done');
-  assert.deepStrictEqual(c.tasks.map((t) => t.title), ['Big', 'Part two', 'End']);
-  assert.ok(c.tasks[2].after.includes(c.tasks[1].id));
-  assert.deepStrictEqual(c.legs.map((l) => l.task), ['big', c.tasks[1].id, 'end']);
+  const work = c.tasks.filter((t) => !t.review);
+  assert.deepStrictEqual(work.map((t) => t.title), ['Big', 'Part two', 'End']);
+  assert.ok(work[2].after.includes(work[1].id));
+  assert.ok(work[1].grew && work[1].addedBy === 'big' && !work[0].grew);
+  assert.deepStrictEqual(c.legs.filter((l) => l.kind !== 'plan').map((l) => l.task), ['big', work[1].id, 'end']);
   r.dispose();
 });
 
@@ -290,4 +294,93 @@ test('a restart picks a cut-off leg up again', async () => {
   assert.strictEqual(c.tasks[0].attempts, 0);
   assert.ok(!fs.existsSync(path.join(c.workDir, 'cut.txt')), 'the cut-off work was put back');
   r2.dispose();
+});
+
+test('the work grows: follow-ups and a review add tasks, marked as new; a review that finds nothing ends it', async () => {
+  const { dir } = repo();
+  const r = relay();
+  const missing = JSON.stringify([{ id: 'x', title: 'Missing piece', body: 'WRITE miss.txt m', agent: 'auto', tier: 'standard', after: [] }]);
+  const chain = await r.start({ goal: `g\nREVIEW 1 PLAN ${missing}`, cwd: dir, workIn: 'worktree', tasks: [{ id: 'a', title: 'A', body: 'WRITE a.txt a\nNEXT Found | WRITE found.txt f' }] });
+  await until(settled(r, chain.id), 30000, 'chain end');
+  const c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'done', c.pauseReason);
+  assert.deepStrictEqual(c.tasks.map((t) => t.title), ['A', 'Found', 'Review against the goal', 'Missing piece', 'Review against the goal']);
+  const [a, found, rev1, miss, rev2] = c.tasks;
+  assert.ok(!a.grew && found.grew && found.addedBy === 'a' && found.origin === 'followup');
+  assert.ok(miss.grew && miss.addedBy === rev1.id && miss.origin === 'review');
+  assert.strictEqual(rev1.found, 1);
+  assert.strictEqual(rev2.found, 0);
+  assert.deepStrictEqual({ planned: r.counts(c).planned, grew: r.counts(c).grew }, { planned: 1, grew: 2 });
+  assert.ok(fs.existsSync(path.join(c.workDir, 'miss.txt')));
+  assert.ok(r.readLog(chain.id, 1).some((e) => e.k === 'grew' && /Found/.test(e.t)));
+  assert.match(r.brief(chain.id, 3), /^You are the reviewer/);
+  r.dispose();
+});
+
+test('keep going: reviews go on until two find nothing, then it pauses; turned off, it ends', async () => {
+  const { dir } = repo();
+  const r = relay();
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', keepGoing: true, tasks: [{ title: 'A', body: 'WRITE a.txt a' }] });
+  await until(settled(r, chain.id), 30000, 'first pause');
+  let c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'paused');
+  assert.strictEqual(c.pauseKind, 'idle');
+  assert.strictEqual(c.tasks.filter((t) => t.review).length, 2);
+  assert.match(r.brief(chain.id, 2), /keep going until they stop it/);
+  assert.match(r.brief(chain.id, 3), /The last review found nothing more/);
+  await r.resume(chain.id);
+  await until(settled(r, chain.id), 30000, 'second pause');
+  assert.strictEqual(c.tasks.filter((t) => t.review).length, 4);
+  r.setKeepGoing(chain.id, false);
+  await r.resume(chain.id);
+  await until(settled(r, chain.id), 30000, 'end');
+  c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'done');
+  assert.strictEqual(c.tasks.filter((t) => t.review).length, 4);
+  r.dispose();
+});
+
+test('decide on its own: a question goes on with the proposal at once; switching it on answers a waiting one', async () => {
+  const { dir } = repo();
+  const r = relay();
+  const asked = [];
+  r.on('ask', (ch, t) => asked.push(t.question));
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', decide: true, tasks: [{ title: 'Ask', body: 'UNLESS-ANSWER BLOCK Tabs or spaces? | Spaces\nWRITE style.txt s' }] });
+  await until(settled(r, chain.id), 30000, 'end');
+  const c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'done', c.pauseReason);
+  assert.deepStrictEqual(asked, []);
+  assert.deepStrictEqual(c.decisions.map((d) => [d.question, d.answer, d.by]), [['Tabs or spaces?', 'Spaces', 'agent']]);
+  assert.match(r.brief(chain.id, 1), /never end with "block"/);
+
+  const { dir: dir2 } = repo();
+  const chain2 = await r.start({ goal: 'g', cwd: dir2, workIn: 'worktree', tasks: [{ title: 'Ask', body: 'UNLESS-ANSWER BLOCK Q? | P\nWRITE q.txt q' }] });
+  await until(() => r.chains.get(chain2.id).status === 'waiting', 30000, 'waiting');
+  assert.strictEqual(asked.length, 1);
+  r.setDecide(chain2.id, true);
+  await until(settled(r, chain2.id), 30000, 'end 2');
+  const c2 = r.chains.get(chain2.id);
+  assert.strictEqual(c2.status, 'done', c2.pauseReason);
+  assert.strictEqual(c2.decisions[0].by, 'agent');
+  r.dispose();
+});
+
+test('the same failure again and again: a nudge first, then the leg is stopped', async () => {
+  const { dir } = repo();
+  const r = relay({ loopNudge: 2, maxAttempts: 1, review: false });
+  const fails = 'RUN fail npm test || Error: boom at line 12\nRUN fail npm test || Error: boom at line 13\n';
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Nudged', body: `${fails}WAITMSG\nWRITE ok.txt ok` }] });
+  await until(settled(r, chain.id), 30000, 'nudged task');
+  const c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'done', c.pauseReason);
+  assert.match(fs.readFileSync(path.join(c.workDir, 'msg.txt'), 'utf8'), /failed the same way 2 times/);
+
+  const { dir: dir2 } = repo();
+  const chain2 = await r.start({ goal: 'g', cwd: dir2, workIn: 'worktree', tasks: [{ title: 'Loops', body: `${fails}${fails}HANG` }] });
+  await until(settled(r, chain2.id), 30000, 'stopped leg');
+  const c2 = r.chains.get(chain2.id);
+  assert.strictEqual(c2.legs[0].outcome, 'looping');
+  assert.strictEqual(c2.tasks[0].status, 'failed');
+  assert.match(c2.tasks[0].error, /failed the same way 4 times/);
+  r.dispose();
 });

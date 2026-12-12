@@ -25,16 +25,26 @@ Tools (Vice Agent Tools; load them with ToolSearch "relay_" if they are deferred
    agent that does it sees only that, the goal, and earlier agents' summaries and notes. Otherwise
    leave tasks out and the planner makes them.
 5. Pass `rules` for house rules every agent must keep.
-6. Call `relay_start`. Tell the user in one or two lines that the chain runs, on which branch, and
+6. Pass `decide: true` when the user will be away or asks for full autonomy: agents then decide on
+   their own instead of asking (each decision is listed for the user). Pass `keepGoing: true` when
+   the user wants it to run until they stop it: when the tasks run out, a review finds the next
+   improvements toward the goal.
+7. Call `relay_start`. Tell the user in one or two lines that the chain runs, on which branch, and
    that they can follow it in the Relay tab. Do not wait for it or poll it.
 
 The folder must be a git repository with at least one commit. Unity projects and big repos work on
 a new branch in the folder itself (it must have no uncommitted changes); other repos work in a
 separate worktree, so the user's folder stays as it is until they apply the result.
 
+The plan is only a start. Agents add tasks when they find more work, and before the chain ends a
+review checks the branch against the goal and adds what is missing, so a 10-task plan may end at 20.
+The Relay tab marks those tasks as new.
+
 ## Later
 
 - `relay_status` (with or without `chain`) shows progress, questions and failures.
 - `relay_control` answers a waiting question, messages the running agent, pauses, continues,
-  stops, skips or retries a task, adds a task, or opens the chain in the Relay tab.
+  stops, skips or retries a task, adds a task, turns `keep-going` or `decide` on or off
+  (text: on / off), or opens the chain in the Relay tab. The user can do all of this from any chat,
+  also from the phone: they ask you, you call these tools.
 - `apply` merges the chain's branch into the branch it started from. Do it only when the user asks.

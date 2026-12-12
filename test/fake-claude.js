@@ -17,6 +17,8 @@
 //   LIMIT                      report a usage limit and end without a result
 //   BIGCTX                     report a nearly full context, wait for a message, then split
 //   WAITMSG                    wait for one more user message and write it to msg.txt
+//   REVIEW <round> <command…>  (in the goal) run the command only in that review round; a review
+//                              without one answers with no new tasks
 
 const fs = require('fs');
 const path = require('path');
@@ -72,8 +74,14 @@ const nextMessage = () =>
   while (!messages.length) await new Promise((r) => setTimeout(r, 20));
   const brief = messages[0];
   const planner = brief.startsWith('You are the planner');
-  const section = planner ? brief.split('## The goal')[1].split('\n## ')[0] : (brief.split('## Your task:')[1] || '').split('\n## How to work')[0];
-  const answered = /The user answered|got no answer in time/.test(brief);
+  const reviewer = brief.startsWith('You are the reviewer');
+  const round = (brief.match(/Review round (\d+)/) || [])[1];
+  let section = planner || reviewer ? brief.split('## The goal')[1].split('\n## ')[0] : (brief.split('## Your task:')[1] || '').split('\n## How to work')[0];
+  if (reviewer) {
+    section = section.split('\n').map((l) => l.trim()).filter((l) => l.startsWith(`REVIEW ${round} `)).map((l) => l.slice(`REVIEW ${round} `.length)).join('\n');
+    if (!section) section = 'PLAN []';
+  } else section = section.split('\n').filter((l) => !l.trim().startsWith('REVIEW ')).join('\n');
+  const answered = /The user answered|got no answer in time|lets agents decide on their own, so go on/.test(brief);
   out({ type: 'system', subtype: 'init', session_id: sid, model: 'fake' });
   const r = { action: 'done', summary: 'did it', notes: [], question: '', proposal: '', next: [] };
   for (let line of section.split('\n')) {

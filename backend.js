@@ -191,6 +191,8 @@ const TOOLS = [
         rules: { type: 'string', description: "The project's house rules every agent must follow." },
         tasks: { type: 'array', items: TASK_SCHEMA, description: 'Optional: the plan, in order. Leave out to let the planner make it.' },
         workIn: { type: 'string', enum: ['auto', 'worktree', 'folder'], description: 'auto (default): a separate worktree, except Unity projects and big repos, which work on a new branch in the folder itself.' },
+        decide: { type: 'boolean', description: 'true when the user wants it fully autonomous or will be away: agents decide on their own instead of asking (each decision is listed for the user). Default: the Relay setting (asking).' },
+        keepGoing: { type: 'boolean', description: 'true when the user wants it to run until they stop it: when the tasks run out, a review agent finds the next improvements toward the goal. Default false: it ends once a review finds the goal met.' },
       },
       required: ['goal'],
     },
@@ -204,12 +206,12 @@ const TOOLS = [
   {
     name: 'control',
     description:
-      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Relay tab).",
+      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body), 'keep-going' or 'decide' (text = 'on' or 'off'; decide: agents decide on their own instead of asking), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Relay tab).",
     inputSchema: {
       type: 'object',
       properties: {
         chain: { type: 'string' },
-        action: { type: 'string', enum: ['answer', 'message', 'pause', 'continue', 'stop', 'skip', 'retry', 'add', 'apply', 'open'] },
+        action: { type: 'string', enum: ['answer', 'message', 'pause', 'continue', 'stop', 'skip', 'retry', 'add', 'keep-going', 'decide', 'apply', 'open'] },
         task: { type: 'string' },
         text: { type: 'string' },
         body: { type: 'string' },
@@ -241,6 +243,7 @@ const tools = {
       `Started Relay chain ${chain.id} "${chain.title}" on branch ${chain.branch} (${chain.workIn === 'worktree' ? 'in its own worktree; your folder stays as it is' : 'in your folder itself'}).`,
       chain.tasks[0] && chain.tasks[0].kind === 'plan' ? 'A planner agent splits the goal into tasks first.' : `${chain.tasks.length} task(s) queued.`,
       chain.check ? `Check after every task: ${chain.check}` : 'No check command given: the planner may propose one.',
+      chain.keepGoing ? 'It keeps going until the user stops it: when the tasks run out, a review finds the next ones.' : 'Agents add tasks as they find more work; a review at the end checks the branch against the goal before it ends.',
       'The user follows it in the Relay tab (an activity card on this chat links to it). You do not need to wait: relay_status shows progress any time.',
     ];
     return lines.join('\n');
@@ -274,6 +277,10 @@ const tools = {
         return 'It runs again.';
       case 'add':
         return `Added task ${relay.addUserTask(id, { title: args.text, body: args.body || args.text })}.`;
+      case 'keep-going':
+        return relay.setKeepGoing(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
+      case 'decide':
+        return relay.setDecide(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
       case 'apply':
         return relay.apply(id);
       case 'open':
@@ -405,6 +412,8 @@ const api = {
   skip: (id, task) => relay.skip(id, task),
   retry: (id, task, note) => relay.retry(id, task, note || ''),
   addTask: (id, title, body) => relay.addUserTask(id, { title, body }),
+  keepGoing: (id, on) => relay.setKeepGoing(id, !!on),
+  decide: (id, on) => relay.setDecide(id, !!on),
   apply: (id) => relay.apply(id),
   remove: (id, deleteBranch) => relay.remove(id, { deleteBranch: !!deleteBranch }),
   /** Take over: the chain pauses and the leg's session opens as a Claude chat in a new tab. */

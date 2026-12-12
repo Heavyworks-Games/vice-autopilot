@@ -996,3 +996,29 @@ textarea {
 .ev.ask .o {
   color: var(--warn);
 }
+
+/* tasks that were not in the first plan */
+.new {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
+  color: #4c8df6;
+  background: var(--info-soft);
+}
+.grew-n {
+  color: #4c8df6;
+}
+.ev.grew .v,
+.ev.grew .o {
+  color: #4c8df6;
+}
+.chip.mode {
+  color: var(--text2);
+  font-family: inherit;
+}
