@@ -9,7 +9,7 @@ const path = require('path');
 const Module = require('module');
 const { spawn, execFileSync } = require('child_process');
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-backend-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-backend-'));
 const repo = path.join(root, 'repo');
 fs.mkdirSync(repo);
 const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
@@ -26,7 +26,7 @@ const cards = [];
 const notes = [];
 const terminals = [];
 const vice = {
-  moduleId: 'relay',
+  moduleId: 'autopilot',
   moduleDir: path.join(__dirname, '..'),
   dataDir: path.join(root, 'data'),
   ui: { send: (ch, p) => sent.push([ch, p]), open: async () => {}, isOpen: () => true },
@@ -49,9 +49,10 @@ Module._load = function (request, parent, isMain) {
   if (request === 'electron') return electron;
   return origLoad.call(this, request, parent, isMain);
 };
-const { tools, TOOLS, relay, api } = require('../backend');
-relay.spawn = (bin, args, opts) => spawn(process.execPath, [path.join(__dirname, 'fake-claude.js'), ...args], opts);
-test.after(() => relay.dispose());
+const { tools, TOOLS, autopilot, api } = require('../backend');
+autopilot.spawn = (bin, args, opts) => spawn(process.execPath, [path.join(__dirname, 'fake-claude.js'), ...args], opts);
+autopilot.listMcp = async () => []; // never the real `claude mcp list` in tests
+test.after(() => autopilot.dispose());
 
 async function until(fn, ms = 20000) {
   const t0 = Date.now();
@@ -69,21 +70,21 @@ test('tool names and schemas', () => {
   for (const t of TOOLS) assert.equal(t.inputSchema.type, 'object');
 });
 
-test('relay_start from a chat: the folder comes from the session, a card on the chat, status and answer', async () => {
+test('autopilot_start from a chat: the folder comes from the session, a card on the chat, status and answer', async () => {
   const plan = JSON.stringify([{ id: 'q', title: 'Ask first', body: 'UNLESS-ANSWER BLOCK Tabs or spaces? | tabs\nWRITE style.txt done', agent: 'auto', tier: 'standard', after: [] }]);
   const msg = await tools.start({ goal: `Style it\nPLAN ${plan}` }, { sessionId: 'tab-1', agent: 'claude' });
-  assert.match(msg, /Started Relay chain (\w+)/);
+  assert.match(msg, /Started Autopilot chain (\w+)/);
   const id = msg.match(/chain (\w+)/)[1];
-  assert.equal(relay.get(id).cwd, repo);
+  assert.equal(autopilot.get(id).cwd, repo);
   assert.ok(cards.some(([k, c]) => k === 'show' && c.sessionId === 'tab-1'));
-  await until(() => relay.get(id).status === 'waiting');
+  await until(() => autopilot.get(id).status === 'waiting');
   assert.ok(notes.some(([t, b]) => /asks/.test(t) && /Tabs or spaces/.test(b)));
   const st = await tools.status({ chain: id });
   assert.match(st, /asks: Tabs or spaces\? \(proposes: tabs\)/);
   assert.match(await tools.status({}), new RegExp(id));
   await tools.control({ chain: id, action: 'answer', text: 'spaces' });
-  await until(() => relay.get(id).status === 'done');
-  assert.ok(notes.some(([t]) => /Relay done/.test(t)));
+  await until(() => autopilot.get(id).status === 'done');
+  assert.ok(notes.some(([t]) => /Autopilot done/.test(t)));
   // the tab got live updates
   assert.ok(sent.some(([ch, p]) => ch === 'chain' && p.id === id));
   await until(() => sent.some(([ch]) => ch === 'log'), 3000);
@@ -93,7 +94,7 @@ test('relay_start from a chat: the folder comes from the session, a card on the 
   assert.equal(terminals[0].args.slice(-1)[0], tk.sessionId);
   // an ended chain stays as it is: the chat only opens
   assert.equal(tk.ended, true);
-  assert.equal(relay.get(id).status, 'done');
+  assert.equal(autopilot.get(id).status, 'done');
   // apply
   assert.match(await tools.control({ chain: id, action: 'apply' }), /Merged/);
   assert.equal(fs.readFileSync(path.join(repo, 'style.txt'), 'utf8').trim(), 'done');

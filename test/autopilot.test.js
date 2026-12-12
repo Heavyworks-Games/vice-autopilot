@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
-const { Relay } = require('../lib/relay');
+const { Autopilot } = require('../lib/autopilot');
 const { AGENTS } = require('../lib/agents');
 
 const FAKE = path.join(__dirname, 'fake-claude.js');
@@ -15,7 +15,7 @@ test.after(() => {
 });
 
 function repo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-test-'));
   const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'T');
@@ -26,12 +26,12 @@ function repo() {
   return { dir, git };
 }
 
-function relay(over = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-data-'));
+function autopilot(over = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-data-'));
   // every agent run is the fake CLI, with the real Claude adapter's arguments
   const fakeSpawn = (bin, args, opts) => spawn(process.execPath, [FAKE, ...args], opts);
   const settings = { askMin: 0, maxAttempts: 2, failStreak: 5, idleMin: 0.05, legTimeoutMin: 2, ...over };
-  const r = new Relay({ dataDir, settings: () => settings, agents: { claude: AGENTS.claude }, spawn: fakeSpawn });
+  const r = new Autopilot({ dataDir, settings: () => settings, agents: { claude: AGENTS.claude }, spawn: fakeSpawn, listMcp: async () => ['vice-agent-tools', 'claude.ai Box', 'heavyworks'] });
   made.push(r);
   return r;
 }
@@ -50,9 +50,9 @@ const settled = (r, id) => () => {
   return c && !r.legs.has(id) && !r.busy.has(id) && !r.starting.has(id) && !['running', 'planning'].includes(c.status);
 };
 
-test('planner, tasks, commits on the relay branch, notes handed on', async () => {
+test('planner, tasks, commits on the autopilot branch, notes handed on', async () => {
   const { dir, git } = repo();
-  const r = relay();
+  const r = autopilot();
   const plan = JSON.stringify([
     { id: 'a', title: 'Write a', body: 'WRITE a.txt alpha\nNOTE a is alpha', agent: 'auto', tier: 'standard', after: [] },
     { id: 'b', title: 'Write b', body: 'WRITE b.txt beta', agent: 'auto', tier: 'light', after: ['a'] },
@@ -85,8 +85,8 @@ test('planner, tasks, commits on the relay branch, notes handed on', async () =>
 
 test('a failing check puts the folder back and retries with the output; then the task passes', async () => {
   const { dir } = repo();
-  const r = relay();
-  const marker = path.join(os.tmpdir(), `relay-marker-${Date.now()}`);
+  const r = autopilot();
+  const marker = path.join(os.tmpdir(), `autopilot-marker-${Date.now()}`);
   const check = `node -e "process.exit(require('fs').existsSync('bad.txt')?1:0)"`;
   const chain = await r.start({ goal: 'g', cwd: dir, check, workIn: 'worktree', tasks: [{ title: 'Fix', body: `ONCE ${marker} WRITE bad.txt oops\nWRITE good.txt fine` }] });
   await until(settled(r, chain.id), 30000);
@@ -103,7 +103,7 @@ test('a failing check puts the folder back and retries with the output; then the
 
 test('a check that fails before any change pauses the chain without charging a task', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, check: 'node -e "process.exit(1)"', workIn: 'worktree', tasks: [{ title: 'T', body: 'WRITE x.txt x' }] });
   await until(settled(r, chain.id), 20000);
   const c = r.chains.get(chain.id);
@@ -115,7 +115,7 @@ test('a check that fails before any change pauses the chain without charging a t
 
 test('crashes retry, then the task fails and the chain reports it stuck', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Crashy', body: 'WRITE half.txt h\nCRASH' }, { title: 'After', body: 'WRITE z.txt z', after: [] }] });
   // make "After" depend on "Crashy"
   const c0 = r.chains.get(chain.id);
@@ -137,7 +137,7 @@ test('crashes retry, then the task fails and the chain reports it stuck', async 
 
 test('a question waits; the answer reaches the next attempt; a deadline takes the proposal', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Ask', body: 'UNLESS-ANSWER BLOCK Keep old saves? | yes, keep them\nWRITE answered.txt ok' }] });
   await until(settled(r, chain.id), 20000);
   let c = r.chains.get(chain.id);
@@ -152,7 +152,7 @@ test('a question waits; the answer reaches the next attempt; a deadline takes th
   assert.strictEqual(c.decisions[0].by, 'user');
 
   // the same with a deadline
-  const r2 = relay({ askMin: 0.001 });
+  const r2 = autopilot({ askMin: 0.001 });
   const { dir: dir2 } = repo();
   const ch2 = await r2.start({ goal: 'g', cwd: dir2, workIn: 'worktree', tasks: [{ title: 'Ask', body: 'UNLESS-ANSWER BLOCK Keep old saves? | yes, keep them\nWRITE answered.txt ok' }] });
   await until(() => r2.chains.get(ch2.id).status === 'waiting', 20000);
@@ -169,7 +169,7 @@ test('a question waits; the answer reaches the next attempt; a deadline takes th
 
 test('split: the rest comes right after, and tasks that waited on it wait on the rest too', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ id: 'big', title: 'Big', body: 'WRITE part1.txt 1\nSPLIT Part two | WRITE part2.txt 2' }, { id: 'end', title: 'End', body: 'WRITE end.txt e', after: ['big'] }] });
   await until(settled(r, chain.id), 30000);
   const c = r.chains.get(chain.id);
@@ -184,7 +184,7 @@ test('split: the rest comes right after, and tasks that waited on it wait on the
 
 test('a quiet agent is stopped by the watchdog', async () => {
   const { dir } = repo();
-  const r = relay({ idleMin: 0.02, maxAttempts: 1 }); // ~1.2 s of silence
+  const r = autopilot({ idleMin: 0.02, maxAttempts: 1 }); // ~1.2 s of silence
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Hang', body: 'HANG' }] });
   await until(settled(r, chain.id), 20000);
   const c = r.chains.get(chain.id);
@@ -195,8 +195,8 @@ test('a quiet agent is stopped by the watchdog', async () => {
 
 test('a usage limit rests the chain without charging the task, then goes on', async () => {
   const { dir } = repo();
-  const r = relay();
-  const marker = path.join(os.tmpdir(), `relay-limit-${Date.now()}`);
+  const r = autopilot();
+  const marker = path.join(os.tmpdir(), `autopilot-limit-${Date.now()}`);
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'T', body: `ONCE ${marker} LIMIT\nWRITE t.txt t` }] });
   await until(settled(r, chain.id), 20000);
   let c = r.chains.get(chain.id);
@@ -213,7 +213,7 @@ test('a usage limit rests the chain without charging the task, then goes on', as
 
 test('a full context gets a wrap-up message; messages reach the running agent', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Big context', body: 'BIGCTX' }, { title: 'Talk', body: 'WAITMSG' }] });
   await until(() => r.legs.has(chain.id) && r.legs.get(chain.id).task.title === 'Talk', 20000, 'talk leg');
   await until(() => r.chains.get(chain.id).canMessage !== false && r.view(chain.id).canMessage, 5000, 'stdin open');
@@ -230,7 +230,7 @@ test('a full context gets a wrap-up message; messages reach the running agent', 
 
 test('take over stops the leg and keeps its work; Continue commits it and runs the task again', async () => {
   const { dir } = repo();
-  const r = relay({ idleMin: 5 });
+  const r = autopilot({ idleMin: 5 });
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Slow', body: 'WRITE started.txt s\nWAITMSG' }] });
   await until(() => r.legs.has(chain.id) && fs.existsSync(path.join(r.chains.get(chain.id).workDir, 'started.txt')), 20000);
   const tk = await r.takeover(chain.id);
@@ -252,7 +252,7 @@ test('take over stops the leg and keeps its work; Continue commits it and runs t
 
 test('folder mode refuses a dirty folder and works on its own branch in place', async () => {
   const { dir, git } = repo();
-  const r = relay();
+  const r = autopilot();
   fs.writeFileSync(path.join(dir, 'README.md'), 'changed\n');
   await assert.rejects(r.start({ goal: 'g', cwd: dir, workIn: 'folder', tasks: [{ title: 'T', body: 'WRITE f.txt f' }] }), /uncommitted changes/);
   git('checkout', '--', 'README.md');
@@ -269,7 +269,7 @@ test('folder mode refuses a dirty folder and works on its own branch in place', 
 
 test('a restart picks a cut-off leg up again', async () => {
   const { dir } = repo();
-  const r = relay({ idleMin: 5 });
+  const r = autopilot({ idleMin: 5 });
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'T', body: 'WRITE cut.txt c\nWAITMSG' }] });
   await until(() => r.legs.has(chain.id) && fs.existsSync(path.join(r.chains.get(chain.id).workDir, 'cut.txt')), 20000);
   // simulate Vice dying: the process goes, chain.json says "running"
@@ -279,7 +279,7 @@ test('a restart picks a cut-off leg up again', async () => {
   run.proc.kill();
   r.save(r.chains.get(chain.id), true);
   r.dispose();
-  const r2 = new Relay({ dataDir: r.dataDir, settings: () => ({ idleMin: 5 }), agents: { claude: AGENTS.claude }, spawn: (b, a, o) => spawn(process.execPath, [FAKE, ...a], o) });
+  const r2 = new Autopilot({ dataDir: r.dataDir, settings: () => ({ idleMin: 5 }), agents: { claude: AGENTS.claude }, listMcp: async () => [], spawn: (b, a, o) => spawn(process.execPath, [FAKE, ...a], o) });
   made.push(r2);
   const c0 = JSON.parse(fs.readFileSync(path.join(r.dir(chain.id), 'chain.json'), 'utf8'));
   assert.strictEqual(c0.legs[0].outcome, 'running');
@@ -298,7 +298,7 @@ test('a restart picks a cut-off leg up again', async () => {
 
 test('the work grows: follow-ups and a review add tasks, marked as new; a review that finds nothing ends it', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const missing = JSON.stringify([{ id: 'x', title: 'Missing piece', body: 'WRITE miss.txt m', agent: 'auto', tier: 'standard', after: [] }]);
   const chain = await r.start({ goal: `g\nREVIEW 1 PLAN ${missing}`, cwd: dir, workIn: 'worktree', tasks: [{ id: 'a', title: 'A', body: 'WRITE a.txt a\nNEXT Found | WRITE found.txt f' }] });
   await until(settled(r, chain.id), 30000, 'chain end');
@@ -319,7 +319,7 @@ test('the work grows: follow-ups and a review add tasks, marked as new; a review
 
 test('keep going: reviews go on until two find nothing, then it pauses; turned off, it ends', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', keepGoing: true, tasks: [{ title: 'A', body: 'WRITE a.txt a' }] });
   await until(settled(r, chain.id), 30000, 'first pause');
   let c = r.chains.get(chain.id);
@@ -342,7 +342,7 @@ test('keep going: reviews go on until two find nothing, then it pauses; turned o
 
 test('decide on its own: a question goes on with the proposal at once; switching it on answers a waiting one', async () => {
   const { dir } = repo();
-  const r = relay();
+  const r = autopilot();
   const asked = [];
   r.on('ask', (ch, t) => asked.push(t.question));
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', decide: true, tasks: [{ title: 'Ask', body: 'UNLESS-ANSWER BLOCK Tabs or spaces? | Spaces\nWRITE style.txt s' }] });
@@ -367,7 +367,7 @@ test('decide on its own: a question goes on with the proposal at once; switching
 
 test('the same failure again and again: a nudge first, then the leg is stopped', async () => {
   const { dir } = repo();
-  const r = relay({ loopNudge: 2, maxAttempts: 1, review: false });
+  const r = autopilot({ loopNudge: 2, maxAttempts: 1, review: false });
   const fails = 'RUN fail npm test || Error: boom at line 12\nRUN fail npm test || Error: boom at line 13\n';
   const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'Nudged', body: `${fails}WAITMSG\nWRITE ok.txt ok` }] });
   await until(settled(r, chain.id), 30000, 'nudged task');
@@ -382,5 +382,29 @@ test('the same failure again and again: a nudge first, then the leg is stopped',
   assert.strictEqual(c2.legs[0].outcome, 'looping');
   assert.strictEqual(c2.tasks[0].status, 'failed');
   assert.match(c2.tasks[0].error, /failed the same way 4 times/);
+  r.dispose();
+});
+
+test('agents get every MCP server a chat in the folder has, minus blocked ones; the list is cached', async () => {
+  const { dir } = repo();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-data-'));
+  const seen = [];
+  let lists = 0;
+  const r = new Autopilot({
+    dataDir,
+    settings: () => ({ askMin: 0, review: false, mcpBlock: ['heavyworks'] }),
+    agents: { claude: AGENTS.claude },
+    listMcp: async () => ((lists += 1), ['vice-agent-tools', 'claude.ai Box', 'heavyworks']),
+    spawn: (bin, args, opts) => (seen.push(args), spawn(process.execPath, [FAKE, ...args], opts)),
+  });
+  made.push(r);
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'A', body: 'WRITE a.txt a' }, { title: 'B', body: 'WRITE b.txt b' }] });
+  await until(settled(r, chain.id), 30000, 'end');
+  assert.strictEqual(r.chains.get(chain.id).status, 'done');
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(lists, 1, 'listed once, then cached');
+  const allow = seen[0][seen[0].indexOf('--allowedTools') + 1].split(',');
+  assert.ok(allow.includes('mcp__vice-agent-tools') && allow.includes('mcp__claude_ai_Box') && allow.includes('Skill'));
+  assert.ok(!allow.includes('mcp__heavyworks'));
   r.dispose();
 });

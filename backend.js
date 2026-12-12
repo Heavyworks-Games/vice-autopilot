@@ -1,6 +1,6 @@
 'use strict';
-// Relay for Vice: a long job runs as a chain of fresh headless agents, one per task. The engine
-// (lib/relay.js) does the work; this file connects it to Vice: agent tools, the tab, notifications
+// Autopilot for Vice: a long job runs as a chain of fresh headless agents, one per task. The engine
+// (lib/autopilot.js) does the work; this file connects it to Vice: agent tools, the tab, notifications
 // and an activity card on the chat that started a chain.
 
 const vice = require('vice');
@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { Relay, mergeSettings, fmtMs } = require('./lib/relay');
+const { Autopilot, mergeSettings, fmtMs } = require('./lib/autopilot');
 const { AGENTS, resolveBin } = require('./lib/agents');
 const G = require('./lib/git');
 
@@ -30,13 +30,13 @@ const avail = (id) => {
 };
 
 const settings = () => mergeSettings(vice.storage.get('settings', {}) || {});
-const relay = new Relay({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a) });
+const autopilot = new Autopilot({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a) });
 try {
-  relay.load();
+  autopilot.load();
 } catch (err) {
   vice.log('loading chains failed:', err.message);
 }
-const flush = () => relay.flush();
+const flush = () => autopilot.flush();
 if (app && typeof app.on === 'function') app.on('before-quit', flush);
 process.on('exit', flush);
 
@@ -44,7 +44,7 @@ process.on('exit', flush);
 
 const dirty = new Set();
 let pushTimer = null;
-relay.on('change', (id) => {
+autopilot.on('change', (id) => {
   dirty.add(id);
   updateCard(id);
   if (pushTimer) return;
@@ -53,8 +53,8 @@ relay.on('change', (id) => {
     const ids = [...dirty];
     dirty.clear();
     for (const cid of ids) {
-      const chain = relay.chains.get(cid);
-      send('chain', chain ? { id: cid, summary: relay.summary(chain), view: relay.view(cid) } : { id: cid, removed: true });
+      const chain = autopilot.chains.get(cid);
+      send('chain', chain ? { id: cid, summary: autopilot.summary(chain), view: autopilot.view(cid) } : { id: cid, removed: true });
     }
   }, 400);
 });
@@ -68,12 +68,12 @@ function flushLogs() {
   if (logBuf.length) send('log', logBuf.splice(0));
   if (rawBuf.length) send('raw', rawBuf.splice(0));
 }
-relay.on('log', (chain, n, entries) => {
+autopilot.on('log', (chain, n, entries) => {
   if (!uiOpen()) return;
   logBuf.push({ chain, n, entries });
   if (!logTimer) logTimer = setTimeout(flushLogs, 250);
 });
-relay.on('raw', (chain, n, line) => {
+autopilot.on('raw', (chain, n, line) => {
   if (!uiOpen()) return;
   rawBuf.push({ chain, n, line });
   if (rawBuf.length > 400) rawBuf.splice(0, rawBuf.length - 400);
@@ -82,16 +82,16 @@ relay.on('raw', (chain, n, line) => {
 
 // ------------------------------------------------------------------ notifications
 
-relay.on('notify', (chain, title, body, kind) => {
+autopilot.on('notify', (chain, title, body, kind) => {
   const s = settings();
   if (!s.notify) return;
   vice.notify(title, body.split('\n')[0].slice(0, 300), { webhook: !!s.phone && kind !== 'start' }).catch(() => {});
 });
-relay.on('ask', (chain, task) => {
+autopilot.on('ask', (chain, task) => {
   const s = settings();
   if (!s.notify) return;
   const wait = task.deadline ? ` If nobody answers in ${s.askMin} min: "${task.proposal.slice(0, 120)}".` : '';
-  vice.notify(`Relay asks: ${chain.title}`, `${task.question.slice(0, 240)}${wait}`, { webhook: !!s.phone }).catch(() => {});
+  vice.notify(`Autopilot asks: ${chain.title}`, `${task.question.slice(0, 240)}${wait}`, { webhook: !!s.phone }).catch(() => {});
 });
 
 // ------------------------------------------------------------------ activity card on the starting chat
@@ -103,11 +103,11 @@ const cardTimers = new Map();
 const shownCards = new Set();
 
 function cardModel(chain) {
-  const c = relay.counts(chain);
+  const c = autopilot.counts(chain);
   return {
     id: `chain-${chain.id}`,
     sessionId: chain.starter.sessionId || undefined,
-    title: 'Relay',
+    title: 'Autopilot',
     subtitle: `${chain.title} · ${c.done}/${c.total} tasks · ${chain.status}`,
     iconModuleId: vice.moduleId,
     status: CARD_STATUS[chain.status] || 'running',
@@ -116,7 +116,7 @@ function cardModel(chain) {
       .filter((t) => t.kind !== 'plan' || t.status !== 'done')
       .slice(0, 20)
       .map((t) => ({ id: t.id, label: t.title, detail: t.status === 'blocked' ? `asks: ${t.question.slice(0, 100)}` : t.status, status: STATUS_ITEM[t.status] || 'waiting' })),
-    actions: [{ id: 'open', label: 'Open Relay' }],
+    actions: [{ id: 'open', label: 'Open Autopilot' }],
     autoCollapseMs: chain.status === 'done' ? undefined : 20000,
   };
 }
@@ -133,7 +133,7 @@ function updateCard(id) {
     id,
     setTimeout(() => {
       cardTimers.delete(id);
-      const chain = relay.chains.get(id);
+      const chain = autopilot.chains.get(id);
       if (!chain) {
         shownCards.delete(id);
         vice.activity.close(`chain-${id}`).catch(() => {});
@@ -181,7 +181,7 @@ const TOOLS = [
   {
     name: 'start',
     description:
-      "Hand a long job to Relay: it runs as a chain of fresh headless agents in the background, one per task, each starting with a clean context. After each task Relay runs the check and commits on its own branch (the user's branch is untouched until they apply it). Use it when the user asks for a relay / an autonomous run, or for long multi-step work that would fill this chat. Without tasks, a planner agent splits the goal first; pass tasks when you already know the steps well. The user watches and steers the chain in the Relay tab; this chat can end.",
+      "Hand a long job to Autopilot: it runs as a chain of fresh headless agents in the background, one per task, each starting with a clean context. After each task Autopilot runs the check and commits on its own branch (the user's branch is untouched until they apply it). Use it when the user asks for autopilot or an autonomous run, or for long multi-step work that would fill this chat. Without tasks, a planner agent splits the goal first; pass tasks when you already know the steps well. The user watches and steers the chain in the Autopilot tab; this chat can end.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -191,7 +191,7 @@ const TOOLS = [
         rules: { type: 'string', description: "The project's house rules every agent must follow." },
         tasks: { type: 'array', items: TASK_SCHEMA, description: 'Optional: the plan, in order. Leave out to let the planner make it.' },
         workIn: { type: 'string', enum: ['auto', 'worktree', 'folder'], description: 'auto (default): a separate worktree, except Unity projects and big repos, which work on a new branch in the folder itself.' },
-        decide: { type: 'boolean', description: 'true when the user wants it fully autonomous or will be away: agents decide on their own instead of asking (each decision is listed for the user). Default: the Relay setting (asking).' },
+        decide: { type: 'boolean', description: 'true when the user wants it fully autonomous or will be away: agents decide on their own instead of asking (each decision is listed for the user). Default: the Autopilot setting (asking).' },
         keepGoing: { type: 'boolean', description: 'true when the user wants it to run until they stop it: when the tasks run out, a review agent finds the next improvements toward the goal. Default false: it ends once a review finds the goal met.' },
       },
       required: ['goal'],
@@ -200,13 +200,13 @@ const TOOLS = [
   },
   {
     name: 'status',
-    description: 'The state of a Relay chain (or, without chain, a list of chains): tasks, what runs now, questions waiting.',
+    description: 'The state of an Autopilot chain (or, without chain, a list of chains): tasks, what runs now, questions waiting.',
     inputSchema: { type: 'object', properties: { chain: { type: 'string' } } },
   },
   {
     name: 'control',
     description:
-      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body), 'keep-going' or 'decide' (text = 'on' or 'off'; decide: agents decide on their own instead of asking), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Relay tab).",
+      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body), 'keep-going' or 'decide' (text = 'on' or 'off'; decide: agents decide on their own instead of asking), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Autopilot tab).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -237,55 +237,55 @@ const tools = {
   async start(args, meta) {
     const cwd = args.cwd || (await sessionCwd(meta));
     if (!cwd) throw new Error('Give cwd: the absolute project folder.');
-    const chain = await relay.start({ ...args, cwd, starter: { sessionId: meta.sessionId || '', agent: meta.agent || '' } });
+    const chain = await autopilot.start({ ...args, cwd, starter: { sessionId: meta.sessionId || '', agent: meta.agent || '' } });
     showCard(chain);
     const lines = [
-      `Started Relay chain ${chain.id} "${chain.title}" on branch ${chain.branch} (${chain.workIn === 'worktree' ? 'in its own worktree; your folder stays as it is' : 'in your folder itself'}).`,
+      `Started Autopilot chain ${chain.id} "${chain.title}" on branch ${chain.branch} (${chain.workIn === 'worktree' ? 'in its own worktree; your folder stays as it is' : 'in your folder itself'}).`,
       chain.tasks[0] && chain.tasks[0].kind === 'plan' ? 'A planner agent splits the goal into tasks first.' : `${chain.tasks.length} task(s) queued.`,
       chain.check ? `Check after every task: ${chain.check}` : 'No check command given: the planner may propose one.',
       chain.keepGoing ? 'It keeps going until the user stops it: when the tasks run out, a review finds the next ones.' : 'Agents add tasks as they find more work; a review at the end checks the branch against the goal before it ends.',
-      'The user follows it in the Relay tab (an activity card on this chat links to it). You do not need to wait: relay_status shows progress any time.',
+      'The user follows it in the Autopilot tab (an activity card on this chat links to it). You do not need to wait: autopilot_status shows progress any time.',
     ];
     return lines.join('\n');
   },
   async status(args) {
     if (!args.chain) {
-      const list = [...relay.chains.values()].sort((a, b) => b.createdAt - a.createdAt);
-      if (!list.length) return 'No Relay chains.';
-      return list.map((c) => { const n = relay.counts(c); return `${c.id} "${c.title}": ${c.status}, ${n.done}/${n.total} tasks, ${c.cwd}`; }).join('\n');
+      const list = [...autopilot.chains.values()].sort((a, b) => b.createdAt - a.createdAt);
+      if (!list.length) return 'No Autopilot chains.';
+      return list.map((c) => { const n = autopilot.counts(c); return `${c.id} "${c.title}": ${c.status}, ${n.done}/${n.total} tasks, ${c.cwd}`; }).join('\n');
     }
-    return relay.statusText(relay.get(args.chain));
+    return autopilot.statusText(autopilot.get(args.chain));
   },
   async control(args) {
     const id = args.chain;
     switch (args.action) {
       case 'answer':
-        return relay.answer(id, args.task, args.text);
+        return autopilot.answer(id, args.task, args.text);
       case 'message':
-        return relay.message(id, args.text).text;
+        return autopilot.message(id, args.text).text;
       case 'pause':
-        return relay.pauseChain(id);
+        return autopilot.pauseChain(id);
       case 'continue':
-        return relay.resume(id);
+        return autopilot.resume(id);
       case 'stop':
-        return relay.stop(id);
+        return autopilot.stop(id);
       case 'skip':
-        relay.skip(id, args.task);
+        autopilot.skip(id, args.task);
         return 'Skipped.';
       case 'retry':
-        relay.retry(id, args.task, args.text || '');
+        autopilot.retry(id, args.task, args.text || '');
         return 'It runs again.';
       case 'add':
-        return `Added task ${relay.addUserTask(id, { title: args.text, body: args.body || args.text })}.`;
+        return `Added task ${autopilot.addUserTask(id, { title: args.text, body: args.body || args.text })}.`;
       case 'keep-going':
-        return relay.setKeepGoing(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
+        return autopilot.setKeepGoing(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
       case 'decide':
-        return relay.setDecide(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
+        return autopilot.setDecide(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
       case 'apply':
-        return relay.apply(id);
+        return autopilot.apply(id);
       case 'open':
-        await openTab(relay.get(id).id);
-        return 'Opened in the Relay tab.';
+        await openTab(autopilot.get(id).id);
+        return 'Opened in the Autopilot tab.';
       default:
         throw new Error(`Unknown action ${args.action}`);
     }
@@ -313,10 +313,10 @@ if (typeof vice.on === 'function') {
 }
 const features = () => ({ agentTools: avail('agent-tools') });
 
-// ------------------------------------------------------------------ the /relay skill for Claude Code
+// ------------------------------------------------------------------ the /autopilot skill for Claude Code
 
 const SKILL_SRC = path.join(vice.moduleDir || __dirname, 'skill', 'SKILL.md');
-const MARK = '<!-- installed by Vice Relay -->';
+const MARK = '<!-- installed by Vice Autopilot -->';
 async function claudeHomes() {
   const dirs = [path.join(os.homedir(), '.claude')];
   try {
@@ -326,7 +326,7 @@ async function claudeHomes() {
   }
   return [...new Set(dirs.map((d) => path.normalize(d)))];
 }
-const skillFile = (home) => path.join(home, 'skills', 'relay', 'SKILL.md');
+const skillFile = (home) => path.join(home, 'skills', 'autopilot', 'SKILL.md');
 async function skillState() {
   const homes = await claudeHomes();
   return { installed: homes.some((h) => fs.existsSync(skillFile(h))) };
@@ -359,12 +359,12 @@ skillState()
 
 if (typeof vice.on === 'function') {
   vice.on('uninstall', async () => {
-    relay.dispose();
+    autopilot.dispose();
     await removeSkill();
   });
 }
 
-// ------------------------------------------------------------------ New menu -> Relay for a folder
+// ------------------------------------------------------------------ New menu -> Autopilot for a folder
 
 let pendingLaunch = null;
 if (typeof vice.on === 'function') {
@@ -387,51 +387,51 @@ function probe(bin) {
 
 const api = {
   state() {
-    const chains = [...relay.chains.values()].sort((a, b) => b.createdAt - a.createdAt).map((c) => relay.summary(c));
+    const chains = [...autopilot.chains.values()].sort((a, b) => b.createdAt - a.createdAt).map((c) => autopilot.summary(c));
     const launch = pendingLaunch && Date.now() - pendingLaunch.t < 60000 ? pendingLaunch : null;
     pendingLaunch = null;
     const select = pendingSelect && Date.now() - pendingSelect.t < 60000 ? pendingSelect.chain : null;
     pendingSelect = null;
     return { chains, launch, select, settings: settings(), features: features(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color, resumable: !!a.resumable })) };
   },
-  view: (id) => relay.view(id),
-  log: (id, n) => relay.readLog(relay.get(id).id, n),
-  raw: (id, n) => relay.readRaw(id, n),
-  brief: (id, n) => relay.brief(id, n),
-  diff: (id, task) => relay.diff(id, task),
+  view: (id) => autopilot.view(id),
+  log: (id, n) => autopilot.readLog(autopilot.get(id).id, n),
+  raw: (id, n) => autopilot.readRaw(id, n),
+  brief: (id, n) => autopilot.brief(id, n),
+  diff: (id, task) => autopilot.diff(id, task),
   async start(spec) {
-    const chain = await relay.start(spec || {});
+    const chain = await autopilot.start(spec || {});
     return chain.id;
   },
-  answer: (id, task, text) => relay.answer(id, task, text),
-  accept: (id, task) => relay.acceptProposal(id, task),
-  message: (id, text) => relay.message(id, text),
-  pause: (id, now) => relay.pauseChain(id, { now: !!now }),
-  resume: (id) => relay.resume(id),
-  stop: (id) => relay.stop(id),
-  skip: (id, task) => relay.skip(id, task),
-  retry: (id, task, note) => relay.retry(id, task, note || ''),
-  addTask: (id, title, body) => relay.addUserTask(id, { title, body }),
-  keepGoing: (id, on) => relay.setKeepGoing(id, !!on),
-  decide: (id, on) => relay.setDecide(id, !!on),
-  apply: (id) => relay.apply(id),
-  remove: (id, deleteBranch) => relay.remove(id, { deleteBranch: !!deleteBranch }),
+  answer: (id, task, text) => autopilot.answer(id, task, text),
+  accept: (id, task) => autopilot.acceptProposal(id, task),
+  message: (id, text) => autopilot.message(id, text),
+  pause: (id, now) => autopilot.pauseChain(id, { now: !!now }),
+  resume: (id) => autopilot.resume(id),
+  stop: (id) => autopilot.stop(id),
+  skip: (id, task) => autopilot.skip(id, task),
+  retry: (id, task, note) => autopilot.retry(id, task, note || ''),
+  addTask: (id, title, body) => autopilot.addUserTask(id, { title, body }),
+  keepGoing: (id, on) => autopilot.setKeepGoing(id, !!on),
+  decide: (id, on) => autopilot.setDecide(id, !!on),
+  apply: (id) => autopilot.apply(id),
+  remove: (id, deleteBranch) => autopilot.remove(id, { deleteBranch: !!deleteBranch }),
   /** Take over: the chain pauses and the leg's session opens as a Claude chat in a new tab. */
   async takeover(id, n) {
-    const tk = await relay.takeover(id, n);
+    const tk = await autopilot.takeover(id, n);
     const s = settings();
     // the CLI's real program (not npm's .cmd shim), so the tab starts it directly
     const r = resolveBin(s.agents.claude.bin || 'claude');
-    await vice.terminal.run({ command: r.command, args: [...r.prefix, '--resume', tk.sessionId], cwd: tk.cwd, title: `Relay · leg ${tk.leg}` });
+    await vice.terminal.run({ command: r.command, args: [...r.prefix, '--resume', tk.sessionId], cwd: tk.cwd, title: `Autopilot · leg ${tk.leg}` });
     return tk;
   },
   async openTerminal(id) {
-    const c = relay.get(id);
+    const c = autopilot.get(id);
     await vice.terminal.open({ tool: 'shell', cwd: fs.existsSync(c.workDir) ? c.workDir : c.cwd });
     return true;
   },
   async openDiff(id) {
-    const c = relay.get(id);
+    const c = autopilot.get(id);
     await vice.workspace.openDiff(fs.existsSync(c.workDir) ? c.workDir : c.cwd);
     return true;
   },
@@ -454,7 +454,7 @@ const api = {
     const next = { ...cur, ...patch, agents: { ...(cur.agents || {}) } };
     for (const [id, p] of Object.entries((patch && patch.agents) || {})) next.agents[id] = { ...((cur.agents || {})[id] || {}), ...p };
     vice.storage.set('settings', next);
-    relay.tick();
+    autopilot.tick();
     return settings();
   },
   async detect() {
@@ -482,4 +482,4 @@ if (ipcMain && typeof ipcMain.handle === 'function') {
   });
 }
 
-module.exports = { api, tools, TOOLS, relay };
+module.exports = { api, tools, TOOLS, autopilot };

@@ -1,5 +1,5 @@
 'use strict';
-// Relay tab: one chain at a time. Header (goal, folder, branch, progress, controls), an attention
+// Autopilot tab: one chain at a time. Header (goal, folder, branch, progress, controls), an attention
 // strip only when the user is needed, the chain of tasks on the left and the selected leg on the
 // right (Live / Brief / Changes / Check / Notes / Raw).
 // Everything that comes from agents is shown with textContent only.
@@ -97,7 +97,7 @@ async function init() {
   const pick = st.select || (S.chains.find((c) => ['running', 'planning', 'waiting'].includes(c.status)) || S.chains[0] || {}).id;
   if (pick) await selectChain(pick);
   else render();
-  if (st.launch) newRelay(st.launch.cwd);
+  if (st.launch) newAutopilot(st.launch.cwd);
 }
 
 async function selectChain(id) {
@@ -160,13 +160,13 @@ function renderEmpty() {
       'div',
       { class: 'box' },
       h('img', { src: '../icon.svg', alt: '' }),
-      h('h2', {}, 'Relay'),
+      h('h2', {}, 'Autopilot'),
       h('p', {}, 'Hand a long job to a chain of fresh agents instead of one ever-growing chat. A planner splits it into tasks; each task gets a clean agent, a check and a commit, until it is done.'),
-      h('p', {}, 'Start one from any Claude chat: ', h('code', {}, '/relay'), ' or "relay this until it is done".'),
+      h('p', {}, 'Start one from any Claude chat: ', h('code', {}, '/autopilot'), ' or "put this on autopilot until it is done".'),
       h(
         'div',
         { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => newRelay('') }, 'New relay…'),
+        h('button', { class: 'btn primary', onclick: () => newAutopilot('') }, 'Start autopilot…'),
         S.chains.length ? h('button', { class: 'btn', onclick: (e) => chainMenu(e.currentTarget) }, 'Earlier chains') : null,
         h('button', { class: 'btn', onclick: openSettings }, 'Settings'),
       ),
@@ -251,7 +251,7 @@ function renderAttn() {
     return;
   }
   if (v.status === 'paused' && v.pauseKind === 'takeover') {
-    return put(el, strip('info', '✎', 'You are working in a chat.', 'Continue when you are done: Relay commits what you changed and runs the task again to finish what is left.', h('button', { class: 'btn primary', onclick: () => run(() => api('resume', v.id)) }, 'Continue')));
+    return put(el, strip('info', '✎', 'You are working in a chat.', 'Continue when you are done: Autopilot commits what you changed and runs the task again to finish what is left.', h('button', { class: 'btn primary', onclick: () => run(() => api('resume', v.id)) }, 'Continue')));
   }
   if (v.status === 'paused' && v.pauseReason && v.pauseReason !== 'Paused by you.') {
     const [first, ...rest] = v.pauseReason.split('\n');
@@ -562,7 +562,7 @@ async function run(fn) {
 
 function alertBox(err) {
   const msg = String((err && err.message) || err).replace(/^Error invoking remote method 'api': (Error: )?/, '');
-  openModal(h('h2', {}, 'Relay'), h('div', { class: 'err-text' }, msg), h('div', { class: 'foot' }, h('button', { class: 'btn primary', onclick: closeModal }, 'OK')));
+  openModal(h('h2', {}, 'Autopilot'), h('div', { class: 'err-text' }, msg), h('div', { class: 'foot' }, h('button', { class: 'btn primary', onclick: closeModal }, 'OK')));
 }
 
 async function takeover(n) {
@@ -657,7 +657,7 @@ function chainMenu(anchor) {
     const [label, color] = STATE[c.status] || [c.status, 'var(--muted)'];
     return h('button', { onclick: () => (closeMenu(), selectChain(c.id)) }, h('span', { class: 't' }, c.title), h('span', { class: `state ${c.status}`, style: `--c:${color}` }, `${label} · ${c.done}/${c.total}`));
   });
-  openMenu(anchor, [...items, items.length ? h('hr') : null, mi('New relay…', () => newRelay(S.view ? S.view.cwd : '')), mi('Settings', openSettings)]);
+  openMenu(anchor, [...items, items.length ? h('hr') : null, mi('Start autopilot…', () => newAutopilot(S.view ? S.view.cwd : '')), mi('Settings', openSettings)]);
 }
 
 function moreMenu(anchor) {
@@ -693,7 +693,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-function newRelay(cwd) {
+function newAutopilot(cwd) {
   const folder = h('input', { type: 'text', value: cwd || '', placeholder: 'C:\\code\\project' });
   const info = h('div', { class: 'hint' });
   const goal = h('textarea', { rows: 6, placeholder: 'The whole job, for a stranger: what to build or fix, constraints, what done means.' });
@@ -721,7 +721,7 @@ function newRelay(cwd) {
     }
   };
   openModal(
-    h('h2', {}, 'New relay'),
+    h('h2', {}, 'Start autopilot'),
     h('div', { class: 'field' }, h('label', {}, 'Project folder (a git repository)'), h('div', { class: 'row' }, folder, h('button', { class: 'btn', onclick: async () => { const p = await api('pickFolder'); if (p) { folder.value = p; look(); } } }, 'Browse…')), info),
     h('div', { class: 'field' }, h('label', {}, 'Goal'), goal),
     h('div', { class: 'field' }, h('label', {}, 'Check after every task'), check),
@@ -744,6 +744,8 @@ async function openSettings() {
   };
   const nums = [num('maxLegs', 'legs at most per chain'), num('maxHours', 'hours of work at most', 0.5), num('maxTasks', 'tasks at most per chain'), num('maxAttempts', 'attempts per task'), num('askMin', 'min before a question takes its proposal (0: always wait)'), num('idleMin', 'min of silence before a leg is stopped'), num('legTimeoutMin', 'min at most per leg'), num('wrapPct', '% context: ask the agent to hand the rest on'), num('loopNudge', 'same failure this many times: tell the agent to step back; twice: stop it (0: off)')];
   const review = h('input', { type: 'checkbox', checked: s.review !== false });
+  const mcpBlock = h('input', { type: 'text', value: (s.mcpBlock || []).join(', '), placeholder: 'none', title: 'MCP servers the agents never get, e.g. a bot that posts or deletes on a live service.' });
+  const mcp = h('input', { type: 'text', value: (s.mcpAllow || []).join(', '), placeholder: 'all of yours', title: 'Empty: every MCP server your normal chats have. Or a comma-separated list of server names. Tools that wait for you, upload or post stay off.' });
   const decideDefault = h('input', { type: 'checkbox', checked: !!s.decide });
   const rows = Object.values(S.agents).map((a) => {
     const cfg = s.agents[a.id];
@@ -763,16 +765,18 @@ async function openSettings() {
   const skill = await api('skill');
   const skillBox = h('input', { type: 'checkbox', checked: skill.installed });
   openModal(
-    h('h2', {}, 'Relay settings'),
+    h('h2', {}, 'Autopilot settings'),
     h('div', { class: 'hint' }, 'Agents (models per task size: light / standard / heavy; empty = the CLI’s default)'),
     rows,
     detected,
     h('div', { class: 'field' }, h('label', {}, 'Limits and fail-safes'), nums),
+    h('div', { class: 'field' }, h('label', {}, 'MCP servers the agents may use (empty: all of yours, like a normal chat; asking you, uploading and posting always stay off)'), mcp),
+    h('div', { class: 'field' }, h('label', {}, 'MCP servers they never get (e.g. a bot that posts or deletes on a live service)'), mcpBlock),
     h('label', { class: 'check' }, review, 'Before a chain ends, review the branch against the goal and add what is missing'),
     h('label', { class: 'check' }, decideDefault, 'New chains: agents decide on their own instead of asking'),
     h('label', { class: 'check' }, notify, 'Notify me when a chain ends, asks or gets stuck'),
     h('label', { class: 'check' }, phone, 'Also send those to my phone (Vice webhook)'),
-    h('label', { class: 'check' }, skillBox, 'Install the /relay skill for Claude Code'),
+    h('label', { class: 'check' }, skillBox, 'Install the /autopilot skill for Claude Code'),
     h(
       'div',
       { class: 'foot' },
@@ -782,7 +786,7 @@ async function openSettings() {
         {
           class: 'btn primary',
           onclick: async () => {
-            const patch = { notify: notify.checked, phone: phone.checked, review: review.checked, decide: decideDefault.checked, agents: {} };
+            const patch = { notify: notify.checked, phone: phone.checked, review: review.checked, decide: decideDefault.checked, mcpAllow: mcp.value.split(',').map((x) => x.trim()).filter(Boolean), mcpBlock: mcpBlock.value.split(',').map((x) => x.trim()).filter(Boolean), agents: {} };
             for (const i of $('sheet').querySelectorAll('input[data-key]')) patch[i.dataset.key] = Number(i.value);
             for (const i of $('sheet').querySelectorAll('input[data-agent]')) {
               const p = (patch.agents[i.dataset.agent] = patch.agents[i.dataset.agent] || { tiers: { ...s.agents[i.dataset.agent].tiers } });
@@ -859,7 +863,7 @@ window.vice.on('raw', (batch) => {
 });
 
 window.vice.on('select', ({ chain }) => chain && selectChain(chain));
-window.vice.on('launch', ({ cwd }) => newRelay(cwd));
+window.vice.on('launch', ({ cwd }) => newAutopilot(cwd));
 window.vice.on('features', (f) => {
   S.features = f || {};
   if (!S.view) renderEmpty();

@@ -119,7 +119,7 @@ test('parseResult takes fenced JSON and rejects anything else', () => {
 });
 
 test('an npm .cmd shim is resolved to the program it starts', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-shim-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-shim-'));
   const exeShim = path.join(dir, 'claude.cmd');
   fs.writeFileSync(exeShim, '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n');
   assert.deepStrictEqual(fromShim(exeShim), { command: path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'), prefix: [] });
@@ -128,6 +128,18 @@ test('an npm .cmd shim is resolved to the program it starts', () => {
   assert.deepStrictEqual(fromShim(jsShim), { command: 'node', prefix: [path.join(dir, 'node_modules', 'tool', 'cli.js')] });
 });
 
-test('claudeEntry falls back to a generic tool line', () => {
-  assert.deepStrictEqual(claudeEntry('mcp__unity__build', { query: 'x' }), { k: 'tool', t: 'mcp__unity__build x' });
+test('claudeEntry: MCP tools read short; others fall back to a generic tool line', () => {
+  assert.deepStrictEqual(claudeEntry('mcp__UnityMCP__build', { query: 'x' }), { k: 'tool', t: 'build · UnityMCP x' });
+  assert.deepStrictEqual(claudeEntry('mcp__vice-agent-tools__crew_open', { title: 'Port saves' }), { k: 'tool', t: 'crew_open · Vice Port saves' });
+  assert.deepStrictEqual(claudeEntry('SomeTool', { command: 'go' }), { k: 'tool', t: 'SomeTool go' });
+});
+
+test('claude: Vice and Unity MCP tools are allowed, the risky ones refused', () => {
+  const { args } = AGENTS.claude.command({ bin: process.execPath, cwd: '.', cfg: { mcpServers: ['vice-agent-tools', 'UnityMCP'], mcpDeny: ['UnityMCP__delete'] }, kind: 'task' });
+  const allow = args[args.indexOf('--allowedTools') + 1].split(',');
+  const deny = args[args.indexOf('--disallowedTools') + 1].split(',');
+  assert.ok(allow.includes('mcp__vice-agent-tools') && allow.includes('mcp__UnityMCP'));
+  assert.ok(deny.includes('mcp__vice-agent-tools__vice_ask_user') && deny.includes('mcp__vice-agent-tools__steampipe-uploader_upload') && deny.includes('mcp__UnityMCP__delete'));
+  const off = AGENTS.claude.command({ bin: process.execPath, cwd: '.', cfg: { mcp: false }, kind: 'task' }).args;
+  assert.ok(off.includes('--strict-mcp-config') && !off[off.indexOf('--allowedTools') + 1].includes('mcp__'));
 });
