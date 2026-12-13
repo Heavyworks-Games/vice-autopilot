@@ -1,7 +1,7 @@
 {
   "id": "autopilot",
   "name": "Autopilot",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Hand a long job to a chain of fresh agents instead of one ever-growing chat: a plan of checkable tasks, one clean headless agent per task, a check and a commit after each, until it is done. Watch it live, answer its questions, or take over in a chat.",
   "author": "HeavyWorks Games",
   "icon": "icon.svg",

@@ -38,13 +38,18 @@ separate worktree, so the user's folder stays as it is until they apply the resu
 
 The plan is only a start. Agents add tasks when they find more work, and before the chain ends a
 review checks the branch against the goal and adds what is missing, so a 10-task plan may end at 20.
-The Autopilot tab marks those tasks as new.
+The Autopilot tab marks those tasks as new. Each agent sees the tasks still to do, and a new task that
+repeats an open or skipped one is left out (its brief goes to the open task as a hint).
 
 ## Later
 
 - `autopilot_status` (with or without `chain`) shows progress, questions and failures.
 - `autopilot_control` answers a waiting question, messages the running agent, pauses, continues,
-  stops, skips or retries a task, adds a task, turns `keep-going` or `decide` on or off
-  (text: on / off), or opens the chain in the Autopilot tab. The user can do all of this from any chat,
+  stops, skips or retries a task, adds a task (`task`: an id to run it right after, or `first`;
+  without it the task goes to the end), `move`s a task that has not run (`task` = id, `text` = the id
+  to run it after, or `first`), replaces the house rules every agent follows (`rules`; a leading `+`
+  appends), turns `grow` off (agents' follow-ups wait as proposals in `autopilot_status`; splits still
+  run) or on, turns `keep-going` or `decide` on or off (text: on / off), or opens the chain in the
+  Autopilot tab. The user can do all of this from any chat,
   also from the phone: they ask you, you call these tools.
 - `apply` merges the chain's branch into the branch it started from. Do it only when the user asks.

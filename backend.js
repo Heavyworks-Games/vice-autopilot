@@ -207,12 +207,12 @@ const TOOLS = [
   {
     name: 'control',
     description:
-      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body), 'keep-going' or 'decide' (text = 'on' or 'off'; decide: agents decide on their own instead of asking), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Autopilot tab).",
+      "Steer a chain: 'answer' its waiting question (text = the answer), 'message' the running agent (text), 'pause', 'continue', 'stop', 'skip' or 'retry' a task (task = id), 'add' a task (text = title, body in body; task = an id to run it right after, or 'first'), 'move' a task that has not run (task = id, text = the id to run it right after, or 'first'), 'rules' (text = the house rules every agent follows; a leading '+' appends), 'grow' (text = 'off': agents' follow-ups wait as proposals instead of becoming tasks; 'on' again), 'keep-going' or 'decide' (text = 'on' or 'off'; decide: agents decide on their own instead of asking), 'apply' (merge its branch into the branch it started from; only when the user asked), 'open' (show it in the Autopilot tab).",
     inputSchema: {
       type: 'object',
       properties: {
         chain: { type: 'string' },
-        action: { type: 'string', enum: ['answer', 'message', 'pause', 'continue', 'stop', 'skip', 'retry', 'add', 'keep-going', 'decide', 'apply', 'open'] },
+        action: { type: 'string', enum: ['answer', 'message', 'pause', 'continue', 'stop', 'skip', 'retry', 'add', 'move', 'rules', 'grow', 'keep-going', 'decide', 'apply', 'open'] },
         task: { type: 'string' },
         text: { type: 'string' },
         body: { type: 'string' },
@@ -276,8 +276,17 @@ const tools = {
       case 'retry':
         autopilot.retry(id, args.task, args.text || '');
         return 'It runs again.';
-      case 'add':
-        return `Added task ${autopilot.addUserTask(id, { title: args.text, body: args.body || args.text })}.`;
+      case 'add': {
+        const tid = autopilot.addUserTask(id, { title: args.text, body: args.body || args.text, after: args.task || '' });
+        return `Added task ${tid}${args.task ? ` (runs ${args.task === 'first' ? 'next' : `right after ${args.task}`})` : ' (at the end of the list)'}.`;
+      }
+      case 'move':
+        if (!args.task || !args.text) throw new Error("Give task (the id to move) and text (the id to run it after, or 'first').");
+        return autopilot.moveTask(id, args.task, args.text);
+      case 'rules':
+        return autopilot.setRules(id, args.text || '');
+      case 'grow':
+        return autopilot.setGrow(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
       case 'keep-going':
         return autopilot.setKeepGoing(id, !/^(off|false|no|0)$/i.test(String(args.text || 'on').trim()));
       case 'decide':
@@ -412,7 +421,10 @@ const api = {
   stop: (id) => autopilot.stop(id),
   skip: (id, task) => autopilot.skip(id, task),
   retry: (id, task, note) => autopilot.retry(id, task, note || ''),
-  addTask: (id, title, body) => autopilot.addUserTask(id, { title, body }),
+  addTask: (id, title, body, after) => autopilot.addUserTask(id, { title, body, after: after || '' }),
+  moveTask: (id, task, after) => autopilot.moveTask(id, task, after),
+  rules: (id, text) => autopilot.setRules(id, text),
+  grow: (id, on) => autopilot.setGrow(id, !!on),
   keepGoing: (id, on) => autopilot.setKeepGoing(id, !!on),
   decide: (id, on) => autopilot.setDecide(id, !!on),
   apply: (id) => autopilot.apply(id),

@@ -19,7 +19,8 @@ goal ─▶ planner ─▶ task 1 ─▶ check + commit ─▶ task 2 ─▶ …
   tasks, or a question), enforced by the CLI.
 - **The work can grow.** Agents add tasks they find, split a task that is bigger than its brief,
   and a review checks the branch against the goal before the chain ends. The tab marks those tasks
-  as new and says where they came from.
+  as new and says where they came from. Agents see what is still to do, and a repeat of an open or
+  skipped task is left out. Turn `grow` off and their follow-ups wait as proposals for you instead.
 - **Your branch is never touched.** The chain works on `autopilot/<name>` in its own worktree
   (Unity projects and big repos: on a new branch in the folder itself). *Apply* merges it.
 - **A normal chat's tools.** Agents get every MCP server your chats have (Vice tools such as Crew,
@@ -60,7 +61,7 @@ improvements) and *Let agents decide on their own*.
 | --- | --- |
 | `autopilot_start` | Start a chain: `{ goal, cwd?, check?, rules?, tasks?, workIn?, keepGoing?, decide? }` |
 | `autopilot_status` | A chain's tasks, what runs now, questions and decisions; or the list of chains |
-| `autopilot_control` | `answer`, `message`, `pause`, `continue`, `stop`, `skip`, `retry`, `add`, `keep-going`, `decide`, `apply`, `open` |
+| `autopilot_control` | `answer`, `message`, `pause`, `continue`, `stop`, `skip`, `retry`, `add` (optionally after a task), `move`, `rules`, `grow`, `keep-going`, `decide`, `apply`, `open` |
 
 Any chat can call these, so you can follow and steer a chain from any agent, also from Vice on your
 phone. The **/autopilot skill** is installed for Claude Code on first start (Settings can remove it).
