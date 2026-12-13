@@ -111,6 +111,21 @@ test('the rest of a split task is never dropped for a skipped task it repeats (t
   assert.strictEqual(r.addTasks(c, [{ title: 'Remove the hash path of the surface cache again' }], 'followup', { by: 'big', dedupe: true }).length, 0);
 });
 
+test('the task limit never drops work: skipped tasks do not count, an agent\'s task over it waits as a proposal', () => {
+  const r = autopilot();
+  const c = idleChain(r, [
+    ['a', 'Alpha one', 'skipped'],
+    ['b', 'Beta two'],
+  ]);
+  c.limits.maxTasks = 2;
+  // one skipped and one open: one more fits
+  assert.strictEqual(r.addTasks(c, [{ title: 'Gamma three' }], 'split', { by: 'b' }).length, 1);
+  const over = r.addTasks(c, [{ title: 'Delta four', body: 'the rest' }], 'split', { by: 'b' });
+  assert.strictEqual(over.length, 0);
+  assert.deepStrictEqual(c.proposals.map((p) => [p.title, p.body, p.why]), [['Delta four', 'the rest', 'limit']]);
+  assert.ok(c.notices.some((n) => n.kind === 'cap' && /waits as a proposal/.test(n.text)));
+});
+
 test('different tasks with a few shared words are both kept', () => {
   const r = autopilot();
   const c = idleChain(r, [
