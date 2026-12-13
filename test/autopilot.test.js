@@ -298,6 +298,53 @@ test('a restart picks a cut-off leg up again', async () => {
   r2.dispose();
 });
 
+test('an error while judging a leg leaves no zombie: the task goes back to pending and the chain pauses', async () => {
+  const { dir } = repo();
+  const r = autopilot();
+  const judge = r.judge.bind(r);
+  let thrown = 0;
+  r.judge = async (...a) => {
+    if (!thrown++) throw new Error('git reset failed: unable to unlink');
+    return judge(...a);
+  };
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ title: 'T', body: 'WRITE z.txt z' }] });
+  await until(settled(r, chain.id), 20000, 'pause');
+  let c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'paused');
+  assert.match(c.pauseReason, /unable to unlink/);
+  assert.strictEqual(c.tasks[0].status, 'pending');
+  assert.strictEqual(c.legs[0].outcome, 'error');
+  await r.resume(chain.id);
+  await until(settled(r, chain.id), 20000, 'chain end');
+  c = r.chains.get(chain.id);
+  assert.strictEqual(c.status, 'done', c.pauseReason);
+  assert.strictEqual(c.tasks[0].status, 'done');
+  r.dispose();
+});
+
+test('a restart never rolls back an old leg left "running": the commits after it stay', async () => {
+  const { dir } = repo();
+  const r = autopilot();
+  const chain = await r.start({ goal: 'g', cwd: dir, workIn: 'worktree', tasks: [{ id: 'a', title: 'A', body: 'WRITE a.txt a' }, { id: 'b', title: 'B', body: 'WRITE b.txt b', after: ['a'] }] });
+  await until(settled(r, chain.id), 30000, 'chain end');
+  r.flush();
+  r.dispose();
+  const file = path.join(r.dir(chain.id), 'chain.json');
+  const c0 = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // the first leg was left "running" by an error; a later leg committed on top of it
+  c0.legs[0].outcome = 'running';
+  c0.tasks[0].status = 'checking';
+  fs.writeFileSync(file, JSON.stringify(c0));
+  const r2 = new Autopilot({ dataDir: r.dataDir, settings: () => ({ idleMin: 5 }), agents: { claude: AGENTS.claude }, listMcp: async () => [], spawn: (b, a, o) => spawn(process.execPath, [FAKE, ...a], o) });
+  made.push(r2);
+  r2.load();
+  await new Promise((res) => setTimeout(res, 500));
+  const c = r2.chains.get(chain.id);
+  assert.strictEqual(c.legs[0].outcome, 'interrupted');
+  assert.ok(fs.existsSync(path.join(c.workDir, 'b.txt')), 'the later leg\'s work is still there');
+  r2.dispose();
+});
+
 test('the work grows: follow-ups and a review add tasks, marked as new; a review that finds nothing ends it', async () => {
   const { dir } = repo();
   const r = autopilot();
