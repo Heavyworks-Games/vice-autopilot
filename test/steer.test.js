@@ -92,6 +92,25 @@ test('agents do not add a task again that an open or skipped task already covers
   assert.strictEqual(r.addTasks(c, [{ title: 'Remove the hash path of the surface cache' }], 'user').length, 1);
 });
 
+test('the rest of a split task is never dropped for a skipped task it repeats (that work may be folded in)', () => {
+  const r = autopilot();
+  const c = idleChain(r, [
+    ['t61', 'Remove the hash path of the surface cache', 'skipped'],
+    ['big', 'Surface cache: bricks quality, hash removal, memory', 'running'],
+    ['t58', 'Compact the brick surface-cache table toward the 10–25 MB target'],
+  ]);
+  const added = r.addTasks(
+    c,
+    [{ title: 'Remove the hash path of the surface cache now' }, { title: 'Compact the brick surface-cache table to the MB target' }],
+    'split',
+    { by: 'big', dedupe: true },
+  );
+  assert.deepStrictEqual(added.map((t) => t.title), ['Remove the hash path of the surface cache now']);
+  assert.deepStrictEqual(added.dropped.map((d) => d.twin), ['t58']);
+  // a follow-up or a review still leaves out what the user skipped
+  assert.strictEqual(r.addTasks(c, [{ title: 'Remove the hash path of the surface cache again' }], 'followup', { by: 'big', dedupe: true }).length, 0);
+});
+
 test('different tasks with a few shared words are both kept', () => {
   const r = autopilot();
   const c = idleChain(r, [
